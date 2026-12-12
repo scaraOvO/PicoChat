@@ -1,3 +1,4 @@
+import { features } from "./features.mjs";
 import express from "express";
 import { rateLimit } from "express-rate-limit";
 import { MongoClient } from "mongodb";
@@ -97,6 +98,16 @@ async function auth(token) {
     session &&
     (await users.findOne({ _id: session.uid, banned: { $ne: true } }));
   check(user, "登录已过期或账号已停用", 401);
+  if (!session.seen || Date.now() - session.seen > 3600000)
+    await sessions.updateOne(
+      { _id: session._id },
+      {
+        $set: {
+          seen: Date.now(),
+          expires: new Date(Date.now() + 30 * 86400000),
+        },
+      },
+    );
   return user;
 }
 if (process.env.TRUST_PROXY === "1") app.set("trust proxy", 1);
@@ -104,7 +115,7 @@ app.use((req, res, next) => {
   res.set({
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy":
-      "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'",
+      "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
     "Cache-Control": "no-store",
   });
   next();
@@ -124,6 +135,14 @@ app.get("/avatar/:key", async (req, res) => {
     .set("Cache-Control", "public,max-age=86400,immutable");
   data.Body.pipe(res);
 });
+app.use(
+  "/api/upload",
+  rateLimit({ windowMs: 60000, limit: 30, message: { error: "上传过于频繁" } }),
+);
+app.use(
+  "/api/password",
+  rateLimit({ windowMs: 60000, limit: 8, message: { error: "请稍后再试" } }),
+);
 app.use("/api", express.json({ limit: "12mb" }));
 app.post(
   ["/api/register", "/api/login"],
@@ -178,9 +197,17 @@ app.post(
       );
     }
     const token = id();
+    const current = await users.findOne({
+      _id: u._id,
+      banned: { $ne: true },
+      salt: u.salt,
+    });
+    check(current, "请重新登录");
     await sessions.insertOne({
       _id: digest(token),
       uid: u._id,
+      device: (req.get("User-Agent") || "PicoChat").slice(0, 200),
+      seen: Date.now(),
       expires: new Date(Date.now() + 30 * 86400000),
     });
     res.json({ token });
@@ -234,21 +261,7 @@ async function action(op, b, u, token) {
       const people = (await users.find({ _id: { $in: ids } }).toArray()).map(
         profile,
       );
-      const chats = await Promise.all(
-        list.map(async (r) => {
-          const last = await messages
-            .find({ room: r._id, hidden: { $ne: uid } })
-            .sort({ time: -1 })
-            .limit(1)
-            .next();
-          return {
-            ...r,
-            room: r._id,
-            last: last?.text || "",
-            time: last?.time || r.created,
-          };
-        }),
-      );
+      const chats = await Promise.all(list.map((r) => extra.summary(u, r)));
       return {
         me: {
           ...profile(u),
@@ -256,10 +269,15 @@ async function action(op, b, u, token) {
           admin: u.admin,
           invisible: u.invisible,
           notes: u.notes,
+          typewriter: u.typewriter,
+          stickers: u.stickers || [],
         },
         people,
         requests: pending.map((r) => r.from),
-        rooms: chats.sort((a, b) => b.time - a.time),
+        rooms: chats.sort(
+          (a, b) =>
+            Number(!!b.pref.pin) - Number(!!a.pref.pin) || b.time - a.time,
+        ),
       };
     }
     case "find": {
@@ -357,7 +375,7 @@ async function action(op, b, u, token) {
       return { room: _id };
     }
     case "manage": {
-      const r = await room(),
+      const r = await extra.fresh(await room()),
         owner = r.owner === uid,
         admin = r.admins.includes(uid);
       let changes;
@@ -380,10 +398,11 @@ async function action(op, b, u, token) {
         await target();
         check(
           (owner || admin) &&
+            r.members.length < 200 &&
             !r.members.includes(t) &&
             (await rooms.findOne({ _id: pair(uid, t) })),
         );
-        changes = { $addToSet: { members: t } };
+        changes = { $addToSet: { members: t }, $pull: { waiting: t } };
       } else {
         check(
           t !== uid &&
@@ -406,23 +425,18 @@ async function action(op, b, u, token) {
           changes = { $pull: { members: t, muted: t, admins: t } };
         }
       }
+      if (changes && r.owner) {
+        changes.$push = { log: extra.audit(uid, b.cmd, t) };
+        if (["mute", "kick", "leave", "admin"].includes(b.cmd)) {
+          const member = b.cmd === "leave" ? uid : t;
+          changes.$unset = { ["until." + member]: 1 };
+          if (["kick", "leave"].includes(b.cmd))
+            changes.$unset["aliases." + member] = 1;
+        }
+      }
       if (changes) await rooms.updateOne({ _id: rid }, changes);
       else await rooms.deleteOne({ _id: rid });
       refresh(r.members.concat(Number.isSafeInteger(t) ? [t] : []));
-      return;
-    }
-    case "send": {
-      const r = await room();
-      check(!r.muted.includes(uid), "你已被禁言");
-      await messages.insertOne({
-        _id: id(),
-        room: rid,
-        from: uid,
-        text: str(b.text, 4000),
-        time: Date.now(),
-      });
-      push({ type: "typing", room: rid, uid, text: "" }, r.members, uid);
-      refresh(r.members);
       return;
     }
     case "history": {
@@ -434,7 +448,7 @@ async function action(op, b, u, token) {
         )
         .sort({ time: 1 })
         .toArray();
-      return { rows };
+      return { rows: rows.map((m) => extra.redact(m, uid)) };
     }
     case "export": {
       const ids = (await rooms.find({ members: uid }).toArray()).map(
@@ -442,11 +456,11 @@ async function action(op, b, u, token) {
       );
       const rows = await messages
         .find(
-          { room: { $in: ids }, hidden: { $ne: uid } },
+          { room: { $in: ids }, hidden: { $ne: uid }, burn: { $ne: true } },
           { projection: { hidden: 0 } },
         )
         .toArray();
-      const data = { uid, rows };
+      const data = { uid, rows: rows.map(({ stars, ...m }) => m) };
       return { data, signature: sign(data) };
     }
     case "clear":
@@ -507,7 +521,7 @@ async function action(op, b, u, token) {
       };
     }
     default:
-      check(false, "无效操作", 404);
+      return extra.execute(op, b, u, token, room);
   }
 }
 // Serialize authorization and mutations on the single app instance.
@@ -517,6 +531,26 @@ function ordered(fn) {
   queue = job.catch(() => {});
   return job;
 }
+const extra = await features({
+  db,
+  users,
+  sessions,
+  rooms,
+  messages,
+  check,
+  str,
+  refresh,
+  push,
+  ordered,
+  store,
+  Bucket,
+  id,
+  hash,
+  digest,
+  sockets,
+  verify: async (u, p) =>
+    timingSafeEqual(await hash(p, u.salt), u.password.buffer),
+});
 app.post("/api/:op", async (req, res) => {
   const token = req.get("Authorization")?.replace(/^Bearer /, "") || "";
   const result = await ordered(async () =>
@@ -574,7 +608,12 @@ wss.on("connection", (s) => {
       )
         return;
       const r = await rooms.findOne({ _id: b.room, members: s.uid });
-      if (!r || r.muted.includes(s.uid)) return;
+      if (
+        !r ||
+        !extra.canSpeak(await extra.fresh(r), s.uid) ||
+        (b.text && !(await extra.typingAllowed(r)))
+      )
+        return;
       push(
         {
           type: "typing",

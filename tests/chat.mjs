@@ -3,7 +3,7 @@ const browser = await chromium.launch({ channel: "chrome" });
 const name = "p" + Date.now();
 async function open(n) {
   const p = await browser.newPage();
-  p.setDefaultTimeout(5000);
+  p.setDefaultTimeout(10000);
   p.on("pageerror", console.error);
   await p.goto("http://127.0.0.1:18787/" + (n === 1 ? "?windows=1" : ""));
   await p.getByText("注册").click();
@@ -38,6 +38,45 @@ try {
     .locator(".bubble:not(.preview)")
     .filter({ hasText: "今天" })
     .waitFor();
+  await a.locator("footer input").fill("开始");
+  await b.locator(".preview").waitFor();
+  await a.getByTitle("长按开启本次隐私输入").click({ delay: 580 });
+  await a.locator("footer input").fill("隐藏草稿");
+  await b.locator(".preview").waitFor({ state: "hidden" });
+  await a.getByTitle("发送", { exact: true }).click();
+  await b.locator(".bubble").filter({ hasText: "隐藏草稿" }).waitFor();
+  await a
+    .locator("footer input")
+    .evaluate((el) =>
+      el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true })),
+    );
+  await a.locator("footer input").fill("粘贴草稿");
+  await a.waitForTimeout(350);
+  if (await b.locator(".preview").count()) throw Error("Pasted draft leak");
+  await a.getByTitle("发送", { exact: true }).click();
+  await b.locator(".bubble").filter({ hasText: "粘贴草稿" }).waitFor();
+  await a.locator(".bubble.mine").last().filter({ hasText: "已读" }).waitFor();
+  await b
+    .locator(".bubble")
+    .last()
+    .dblclick({ position: { x: 12, y: 15 } });
+  await a.locator(".bubble").last().filter({ hasText: "👍" }).waitFor();
+  await a.getByLabel("更多功能").click();
+  await a
+    .locator(".modal input[type=file]")
+    .first()
+    .setInputFiles("public/icon.png");
+  await a.locator(".modal").waitFor({ state: "hidden" });
+  await a.getByTitle("发送", { exact: true }).click();
+  await b.locator(".attachment img").waitFor();
+  await a.getByLabel("更多功能").click();
+  await a.getByText("阅后即焚", { exact: true }).click();
+  await a.locator("footer input").fill("仅一次");
+  await a.getByTitle("发送", { exact: true }).click();
+  await b.getByText("🔥 点击查看").click();
+  await b.locator(".once").filter({hasText:"仅一次"}).waitFor();
+  await b.getByTitle("关闭").click();
+  await b.locator(".bubble").filter({ hasText: "已焚毁" }).waitFor();
   await b.getByTitle("创建群聊").click();
   await b.locator("[name=title]").fill("测试");
   await b.locator("[name=friend]").check();

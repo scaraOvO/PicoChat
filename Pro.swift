@@ -1,0 +1,582 @@
+import AVKit
+import PhotosUI
+import SwiftUI
+import UserNotifications
+
+struct JoinGroup: View {
+  @Environment(Session.self) var s
+  @Environment(\.dismiss) var dismiss
+  @State var link = ""
+  var body: some View {
+    Form {
+      TextField("群邀请链接", text: $link)
+      Button("申请加入") {
+        s.run {
+          guard
+            let code = URLComponents(string: link)?.queryItems?.first(where: { $0.name == "join" })?
+              .value
+          else { throw Failure(errorDescription: "请粘贴完整邀请链接") }
+          try await s.modify("join", ["code": code])
+          dismiss()
+          s.error = "已发送申请"
+        }
+      }
+    }
+  }
+}
+struct DeviceList: Decodable {
+  struct Device: Decodable, Identifiable {
+    let id: String, name: String, current: Bool, time: Double
+  }
+  let devices: [Device]
+}
+struct JobList: Decodable {
+  struct Job: Decodable, Identifiable {
+    let _id: String, msg: Message, due: Double?, failed: Bool?
+    var id: String { _id }
+  }
+  let jobs: [Job]
+}
+struct ProAccount: View {
+  @Environment(Session.self) var s
+  @State var old = ""
+  @State var newPass = ""
+  @State var list: [DeviceList.Device] = []
+  @State var stars: [Message] = []
+  @State var jobs: [JobList.Job] = []
+  var body: some View {
+    Section {
+      Button {
+        s.run {
+          let allowed = try await UNUserNotificationCenter.current().requestAuthorization(options: [
+            .sound, .alert, .badge,
+          ])
+          if allowed {
+            #if os(iOS)
+              UIApplication.shared.registerForRemoteNotifications()
+            #endif
+            s.error = "已允许通知"
+          } else {
+            s.error = "请在系统设置中允许通知"
+          }
+        }
+      } label: {
+        Label("开启通知", systemImage: "bell")
+      }
+      NavigationLink {
+        List(stars) { m in
+          VStack(alignment: .leading) {
+            Text(m.text)
+            if let media = m.file, let room = m.room { MediaView(media: media, room: room) }
+            Button("取消收藏") {
+              s.run {
+                try await s.modify("message", ["cmd": "star", "mid": m.id, "room": m.room ?? ""])
+                stars.removeAll { $0.id == m.id }
+              }
+            }
+          }
+        }.navigationTitle("收藏").task {
+          s.run {
+            stars = try JSONDecoder().decode(History.self, from: await s.call("favorites")).rows
+          }
+        }
+      } label: {
+        Label("收藏", systemImage: "star")
+      }
+      NavigationLink {
+        List(jobs) { j in
+          VStack(alignment: .leading) {
+            Text(j.msg.text)
+            if let due = j.due {
+              Text(Date(timeIntervalSince1970: due / 1000), format: .dateTime).font(.caption)
+            } else {
+              Text("发送失败")
+            }
+            Button("取消") {
+              s.run {
+                try await s.modify("cancel", ["id": j.id])
+                jobs.removeAll { $0.id == j.id }
+              }
+            }
+          }
+        }.navigationTitle("待发送").task {
+          s.run {
+            jobs = try JSONDecoder().decode(JobList.self, from: await s.call("scheduled")).jobs
+          }
+        }
+      } label: {
+        Label("待发送", systemImage: "clock")
+      }
+    }
+    Section {
+      NavigationLink {
+        List(list) { d in
+          VStack(alignment: .leading) {
+            Text(d.name).font(.caption)
+            Text(Date(timeIntervalSince1970: d.time / 1000), format: .dateTime)
+            if d.current {
+              Text("本机").foregroundStyle(.secondary)
+            } else {
+              Button("退出设备", role: .destructive) {
+                s.run {
+                  try await s.modify("revoke", ["device": d.id])
+                  list.removeAll { $0.id == d.id }
+                }
+              }
+            }
+          }
+        }.navigationTitle("登录设备").task {
+          s.run {
+            list = try JSONDecoder().decode(DeviceList.self, from: await s.call("devices")).devices
+          }
+        }
+      } label: {
+        Label("登录设备", systemImage: "desktopcomputer")
+      }
+      NavigationLink {
+        Form {
+          SecureField("当前密码", text: $old)
+          SecureField("新密码 · 至少 8 位", text: $newPass)
+          Button("修改并退出其他设备") {
+            s.run {
+              try await s.modify("password", ["old": old, "password": newPass])
+              old = ""
+              newPass = ""
+              s.error = "密码已修改"
+            }
+          }
+        }.navigationTitle("修改密码")
+      } label: {
+        Label("修改密码", systemImage: "lock")
+      }
+    }
+  }
+}
+
+struct GroupData: Decodable {
+  struct Entry: Decodable { let uid: Int, cmd: String, time: Double, target: Int? }
+  struct Applicant: Decodable, Identifiable {
+    let uid: Int, nick: String, name: String
+    var id: Int { uid }
+  }
+  let applicants: [Applicant], log: [Entry]
+}
+struct GroupPanel: View {
+  @Environment(Session.self) var s
+  let r: Room
+  @State var title = ""
+  @State var intro = ""
+  @State var announcement = ""
+  @State var alias = ""
+  @State var photo: PhotosPickerItem?
+  @State var info: GroupData?
+  @State var link = ""
+  @State var qr: Data?
+  var body: some View {
+    Form {
+      Section("群资料") {
+        if let avatar = r.avatar {
+          Avatar(p: Person(uid: 0, nick: title, avatar: avatar), size: 64)
+        }
+        if r.can(s.me.uid) {
+          PhotosPicker(selection: $photo, matching: .images) {
+            Label(photo == nil ? "群头像" : "已选照片", systemImage: "photo")
+          }
+          TextField("群名称", text: $title)
+          TextField("群介绍", text: $intro, axis: .vertical)
+          TextField("群公告", text: $announcement, axis: .vertical)
+          Button("保存群资料") {
+            s.run {
+              var body: [String: Any] = [
+                "title": title, "intro": intro, "announcement": announcement, "cmd": "profile",
+                "room": r.id,
+              ]
+              if let data = try await photo?.loadTransferable(type: Data.self) {
+                body["avatar"] = try await s.upload(data, "avatar.jpg").key
+              }
+              try await s.modify("groupEdit", body)
+              s.error = "已更新"
+            }
+          }
+        } else {
+          Text(r.intro ?? "")
+          Text(r.announcement ?? "")
+        }
+        HStack {
+          TextField("我的群昵称", text: $alias)
+          Icon("checkmark", "保存") { s.group(r, "alias", ["alias": alias]) }
+        }
+      }
+      if r.can(s.me.uid) {
+        Section {
+          Toggle(
+            "全员禁言", isOn: Binding(get: { r.silent == true }, set: { _ in s.group(r, "silent") }))
+          Button("生成邀请链接和二维码") { makeLink(false) }
+          if let qr {
+            nativeImage(qr).resizable().interpolation(.none).scaledToFit().frame(maxWidth: 220)
+            Text(link).font(.caption).textSelection(.enabled)
+            ShareLink(item: link)
+            Button("重置邀请链接", role: .destructive) { makeLink(true) }
+          }
+        }
+        Section("入群申请") {
+          ForEach(info?.applicants ?? []) { x in
+            HStack {
+              Text(x.nick + " @" + x.name)
+              Spacer()
+              Icon("checkmark", "同意") { s.group(r, "approve", ["uid": x.uid]) }
+              Icon("xmark", "拒绝") { s.group(r, "reject", ["uid": x.uid]) }
+            }
+          }
+        }
+        DisclosureGroup("管理日志") {
+          ForEach(Array((info?.log ?? []).reversed().enumerated()), id: \.offset) { _, x in
+            VStack(alignment: .leading) {
+              Text(
+                s.member(x.uid, r) + " · " + x.cmd + " " + (x.target.map { s.member($0, r) } ?? ""))
+              Text(Date(timeIntervalSince1970: x.time / 1000), format: .dateTime).font(.caption)
+            }
+          }
+        }
+      }
+    }.navigationTitle("群管理").onAppear {
+      title = r.title ?? ""
+      intro = r.intro ?? ""
+      announcement = r.announcement ?? ""
+      alias = r.aliases?[String(s.me.uid)] ?? ""
+    }
+    .task(id: r) {
+      s.run {
+        info = try JSONDecoder().decode(
+          GroupData.self, from: await s.call("groupInfo", ["room": r.id]))
+      }
+    }
+  }
+  func makeLink(_ rotate: Bool) {
+    s.run {
+      let result = try await s.json("inviteLink", ["base": s.base, "room": r.id, "rotate": rotate])
+      link = result["url"] as? String ?? ""
+      if let encoded = (result["qr"] as? String)?.split(separator: ",").last {
+        qr = Data(base64Encoded: String(encoded))
+      }
+    }
+  }
+}
+func nativeImage(_ data: Data) -> Image {
+  #if os(iOS)
+    Image(uiImage: UIImage(data: data) ?? UIImage())
+  #else
+    Image(nsImage: NSImage(data: data) ?? NSImage())
+  #endif
+}
+func copyText(_ text: String) {
+  #if os(iOS)
+    UIPasteboard.general.string = text
+  #else
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+  #endif
+}
+struct MediaView: View {
+  @Environment(Session.self) var s
+  let media: Media, room: String
+  var small = false
+  @State private var data: Data?
+  @State private var url: URL?
+  @State private var player: AVPlayer?
+  @State private var failed = false
+  var body: some View {
+    VStack {
+      if let data, media.mime.hasPrefix("image/") {
+        nativeImage(data).resizable().scaledToFit().frame(
+          maxWidth: small ? 64 : 240, maxHeight: small ? 64 : 240)
+      }
+      if let player { VideoPlayer(player: player).frame(width: 230, height: 160) }
+      if !small, let url {
+        ShareLink(item: url) { Label("保存原件", systemImage: "square.and.arrow.down").font(.caption) }
+      }
+      if url == nil { if failed { Text("文件不可用").font(.caption) } else { ProgressView() } }
+    }.task(id: media.key) {
+      do {
+        let v = try await s.json("download", ["key": media.key, "room": room])
+        guard let base64 = v["data"] as? String, let bytes = Data(base64Encoded: base64) else {
+          return
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent(
+          media.name == ".." || media.name == "." ? "PicoChat" : media.name)
+        try bytes.write(to: file)
+        url = file
+        if media.mime.hasPrefix("video/") {
+          player = AVPlayer(url: file)
+        } else if media.mime.hasPrefix("image/") {
+          data = bytes
+        }
+      } catch { failed = true }
+    }.onDisappear {
+      player?.pause()
+      if let url { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+      url = nil
+      data = nil
+      player = nil
+    }
+  }
+}
+extension Color {
+  init(pico hex: String?) {
+    guard let hex, let value = Int(hex.dropFirst(), radix: 16) else {
+      self = .clear
+      return
+    }
+    self.init(
+      red: Double(value >> 16) / 255, green: Double((value >> 8) & 255) / 255,
+      blue: Double(value & 255) / 255)
+  }
+}
+struct ChatOptions: View {
+  @Environment(Session.self) var s
+  let r: Room
+  @State var category = ""
+  func toggle(_ name: String, _ key: String, _ value: Bool) -> some View {
+    Toggle(name, isOn: Binding(get: { value }, set: { s.pref(r, [key: $0]) }))
+  }
+  var body: some View {
+    Section {
+      toggle("置顶", "pin", r.pref?.pin == true)
+      toggle("免打扰", "quiet", r.pref?.quiet == true)
+      toggle("隐藏会话", "hidden", r.pref?.hidden == true)
+      if r.owner == nil {
+        toggle("打字机", "typing", r.pref?.typing != false)
+        HStack {
+          TextField("好友分组", text: $category)
+          Icon("checkmark", "保存") { s.pref(r, ["category": category]) }
+        }
+        let days = max(1, 1 + Int((Date().timeIntervalSince1970 - (r.created ?? 0) / 1000) / 86400))
+        Text("相识 \(days) 天 · 聊天 \(r.days ?? 0) 天").font(.caption)
+      } else {
+        NavigationLink {
+          GroupPanel(r: r)
+        } label: {
+          Label("群资料与管理", systemImage: "person.3")
+        }
+        NavigationLink {
+          List(s.rows.filter { $0.file != nil }) { m in
+            if let f = m.file {
+              Text(f.name)
+              MediaView(media: f, room: r.id)
+            }
+          }.navigationTitle("群文件")
+        } label: {
+          Label("群文件", systemImage: "folder")
+        }
+      }
+      HStack {
+        Text("背景")
+        Spacer()
+        ForEach(["", "#8ad7ba", "#a0c7ff", "#ecc8f8", "#ffce89", "#ed98b0"], id: \.self) { hex in
+          Button {
+            s.pref(r, ["background": hex])
+          } label: {
+            Circle().fill(Color(pico: hex)).overlay {
+              if hex.isEmpty { Image(systemName: "nosign") }
+            }.frame(width: 25, height: 25)
+          }.buttonStyle(.plain)
+        }
+      }
+    }.onAppear { category = r.pref?.category ?? "" }
+  }
+}
+
+#if os(iOS)
+  struct SafeComposer: UIViewRepresentable {
+    @Binding var value: String
+    let hint: String
+    let protect: () -> Void
+    let submit: () -> Void
+    final class Field: UITextField, UITextFieldDelegate {
+      var parent: SafeComposer?
+      override func paste(_ sender: Any?) {
+        parent?.protect()
+        super.paste(sender)
+      }
+      @objc func sync() { parent?.value = text ?? "" }
+      func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        parent?.submit()
+        return false
+      }
+    }
+    func makeUIView(context: Context) -> Field {
+      let v = Field()
+      v.parent = self
+      v.delegate = v
+      v.returnKeyType = .send
+      v.addTarget(v, action: #selector(Field.sync), for: .editingChanged)
+      v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+      return v
+    }
+    func updateUIView(_ v: Field, context: Context) {
+      v.parent = self
+      v.placeholder = hint
+      if v.text != value && v.markedTextRange == nil { v.text = value }
+    }
+  }
+#else
+  struct SafeComposer: NSViewRepresentable {
+    @Binding var value: String
+    let hint: String
+    let protect: () -> Void
+    let submit: () -> Void
+    final class Editor: NSTextView, NSTextViewDelegate {
+      var parent: SafeComposer?
+      override func paste(_ sender: Any?) {
+        parent?.protect()
+        super.paste(sender)
+      }
+      override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType)
+        -> Bool
+      {
+        parent?.protect()
+        return super.readSelection(from: pboard, type: type)
+      }
+      override func insertNewline(_ sender: Any?) { parent?.submit() }
+      func textDidChange(_ notification: Notification) { parent?.value = string }
+    }
+    func makeNSView(context: Context) -> Editor {
+      let v = Editor()
+      v.parent = self
+      v.delegate = v
+      v.isRichText = false
+      v.drawsBackground = false
+      v.font = .systemFont(ofSize: 15)
+      v.textColor = .labelColor
+      v.isVerticallyResizable = false
+      v.textContainer?.widthTracksTextView = true
+      return v
+    }
+    func updateNSView(_ v: Editor, context: Context) {
+      v.parent = self
+      if v.string != value && !v.hasMarkedText() { v.string = value }
+      v.setAccessibilityLabel(hint)
+    }
+  }
+#endif
+struct Cursor: View {
+  @State var blink = false
+  var body: some View {
+    Capsule().fill(.teal).frame(width: 2, height: 18).opacity(blink ? 0.15 : 1).onAppear {
+      withAnimation(.easeInOut(duration: 0.45).repeatForever()) { blink = true }
+    }
+  }
+}
+struct ChatBubble: View {
+  @Environment(Session.self) var s
+  let m: Message, r: Room
+  let quote: (Message) -> Void
+  let forward: (Message) -> Void
+  let open: (String) -> Void
+  let pat: (Int) -> Void
+  var mine: Bool { m.from == s.me.uid }
+  var receipt: String {
+    let others = r.members.filter { $0 != s.me.uid }
+    let t = m.time ?? 0
+    if !others.isEmpty && others.allSatisfy({ r.read?[String($0)] ?? 0 >= t }) { return "已读" }
+    if others.contains(where: { r.delivered?[String($0)] ?? 0 >= t }) { return "已送达" }
+    return "已发送"
+  }
+  func action(_ cmd: String, _ extra: [String: Any] = [:]) {
+    s.run {
+      try await s.modify(
+        "message", extra.merging(["room": r.id, "mid": m.id, "cmd": cmd]) { _, new in new })
+    }
+  }
+  var body: some View {
+    HStack(alignment: .bottom) {
+      if mine {
+        Spacer(minLength: 45)
+      } else {
+        Avatar(p: s.user(m.from), size: 31).rotationEffect(.degrees(s.shaken == m.from ? 16 : 0))
+          .scaleEffect(s.shaken == m.from ? 1.16 : 1).animation(
+            .spring(duration: 0.3, bounce: 0.65), value: s.shaken
+          ).onTapGesture(count: 2) { pat(m.from) }.accessibilityLabel("双击拍一拍")
+      }
+      VStack(alignment: .leading, spacing: 5) {
+        if r.owner != nil && !mine {
+          Text(s.member(m.from, r)).font(.caption.bold()).foregroundStyle(.teal)
+        }
+        if let id = m.reply {
+          Text(s.rows.first { $0.id == id }?.text ?? "原消息不可用").lineLimit(2).font(.caption).padding(
+            6
+          ).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+        }
+        if let file = m.file { MediaView(media: file, room: r.id) }
+        if m.burn == true && m.consumed != true {
+          Button("🔥 点击查看") {
+            s.run {
+              let v = try await s.json("message", ["room": r.id, "mid": m.id, "cmd": "open"])
+              if let text = v["text"] as? String { open(text) }
+            }
+          }
+        } else {
+          Text(m.text)
+        }
+        if let items = m.options {
+          ForEach(items.indices, id: \.self) { i in
+            Button {
+              action("vote", ["index": i])
+            } label: {
+              HStack {
+                Image(
+                  systemName: m.votes?[String(s.me.uid)] == i ? "checkmark.circle.fill" : "circle")
+                Text(items[i])
+                Text(String(m.votes?.values.filter { $0 == i }.count ?? 0))
+              }
+            }.buttonStyle(.bordered)
+          }
+        }
+        if let reactions = m.reactions, !reactions.isEmpty {
+          Text(reactions.values.sorted().joined()).font(.callout)
+        }
+        HStack(spacing: 5) {
+          if m.pinned == true { Image(systemName: "pin.fill") }
+          if m.star == true { Image(systemName: "star.fill") }
+          if m.mentions?.contains(where: { $0 == 0 || $0 == s.me.uid }) == true {
+            Text("@你").foregroundStyle(.orange)
+          }
+          Text(Date(timeIntervalSince1970: (m.time ?? 0) / 1000), style: .time)
+          if mine { Text(receipt) }
+        }.font(.caption2).foregroundStyle(.secondary)
+      }.padding(11).background(
+        mine ? Color.mint.opacity(0.22) : Color.secondary.opacity(0.11),
+        in: RoundedRectangle(cornerRadius: 17)
+      )
+      .contentShape(Rectangle()).onTapGesture(count: 2) {
+        if m.burn != true && m.recalled != true { action("react", ["emoji": "👍"]) }
+      }
+      .contextMenu { menu }
+      if !mine { Spacer(minLength: 45) }
+    }
+  }
+  @ViewBuilder var menu: some View {
+    if m.recalled != true {
+      if m.burn != true {
+        ControlGroup {
+          ForEach(["👍", "❤️", "😂", "🎉", "😮"], id: \.self) { emoji in
+            Button(emoji) { action("react", ["emoji": emoji]) }
+          }
+        }
+        Button("复制", systemImage: "doc.on.doc") { copyText(m.text) }
+        Button("引用", systemImage: "quote.bubble") { quote(m) }
+        Button("转发", systemImage: "arrowshape.turn.up.right") { forward(m) }
+        Button(m.star == true ? "取消收藏" : "收藏", systemImage: "star") { action("star") }
+        if r.can(s.me.uid) {
+          Button(m.pinned == true ? "取消置顶" : "置顶", systemImage: "pin") { action("pin") }
+        }
+      }
+      if mine || r.can(s.me.uid) {
+        Button("撤回", systemImage: "arrow.uturn.backward") { action("recall") }
+      }
+      Button("删除", systemImage: "trash", role: .destructive) { action("delete") }
+    }
+  }
+}

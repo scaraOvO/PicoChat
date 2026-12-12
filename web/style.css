@@ -596,3 +596,140 @@ footer form > .primary {
 .empty > svg {
   opacity: 0.35;
 }
+.actions,
+.strip,
+.filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 10px;
+}
+.actions button,
+.actions label,
+.strip,
+select,
+textarea {
+  background: var(--pale);
+  border-radius: 10px;
+  padding: 9px;
+  border: 0;
+  font: inherit;
+  color: inherit;
+}
+.actions label {
+  cursor: pointer;
+}
+.filters input:not([type="checkbox"]) {
+  width: 155px;
+  flex: auto;
+}
+.strip {
+  font-size: 13px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.dots {
+  display: inline;
+  padding: 1px 5px;
+  font-size: 13px;
+  color: var(--a);
+}
+.count {
+  background: var(--a);
+  color: white;
+  padding: 1px 6px;
+  border-radius: 20px;
+  margin-left: 4px;
+}
+.attachment img,
+.attachment video {
+  max-width: min(100%, 380px);
+  max-height: 270px;
+  border-radius: 10px;
+  display: block;
+}
+.attachment a {
+  font-size: 12px;
+  color: var(--a);
+}
+.sticker img {
+  width: 62px;
+  height: 62px;
+  object-fit: contain;
+}
+.mentioned {
+  border-left: 4px solid orange;
+}
+.shake {
+  animation: shake 0.16s 4;
+}
+.once,
+blockquote {
+  padding: 14px;
+  background: var(--pale);
+  border-radius: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0 0 6px;
+}
+.cursor {
+  animation: blink 1s steps(2) infinite;
+}
+.bubble {
+  animation: arrive 0.25s ease-out;
+  touch-action: pan-y;
+}
+.modal textarea {
+  width: 100%;
+  min-height: 90px;
+  margin: 8px 0;
+}
+.modal .line {
+  flex-wrap: wrap;
+}
+.chat {
+  overflow: hidden;
+}
+.chat .stream {
+  min-height: 0;
+}
+@keyframes shake {
+  25% {
+    transform: rotate(10deg) scale(1.15);
+  }
+  75% {
+    transform: rotate(-10deg);
+  }
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+@keyframes arrive {
+  from {
+    opacity: 0.64;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    transform: none;
+  }
+}
+@media (max-width: 600px) {
+  footer form {
+    gap: 2px;
+  }
+  footer form button {
+    padding: 5px;
+  }
+  footer form > .primary {
+    padding: 9px;
+  }
+  .chat header {
+    gap: 4px;
+  }
+  .modal .line .grow {
+    flex-basis: 40%;
+  }
+}

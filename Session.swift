@@ -1,6 +1,33 @@
 import Observation
+import Security
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
+
+enum Vault {
+  static func query(_ server: String) -> [String: Any] {
+    [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "chat.picochat.session", kSecAttrAccount as String: server,
+    ]
+  }
+  static func read(_ server: String) -> String? {
+    var q = query(server)
+    q[kSecReturnData as String] = true
+    var value: CFTypeRef?
+    guard SecItemCopyMatching(q as CFDictionary, &value) == errSecSuccess, let data = value as? Data
+    else { return nil }
+    return String(data: data, encoding: .utf8)
+  }
+  static func save(_ value: String, _ server: String) {
+    var q = query(server)
+    SecItemDelete(q as CFDictionary)
+    guard !value.isEmpty else { return }
+    q[kSecValueData as String] = Data(value.utf8)
+    q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    SecItemAdd(q as CFDictionary, nil)
+  }
+}
 
 struct Person: Codable, Identifiable {
   let uid: Int
@@ -10,20 +37,38 @@ struct Person: Codable, Identifiable {
   var email: String?
   var admin: Bool?
   var invisible: Bool?
+  var typewriter: Bool?, stickers: [Media]?
   var banned: Bool?
+}
+struct Media: Codable, Identifiable {
+  let key: String, name: String, mime: String, size: Int
+  var id: String { key }
+}
+struct Pref: Codable, Hashable {
+  var pin: Bool?, hidden: Bool?, quiet: Bool?, typing: Bool?, background: String?, category: String?
 }
 struct Room: Codable, Identifiable, Hashable {
   let room: String, members: [Int], admins: [Int], muted: [Int], owner: Int?, title: String?,
     last: String, time: Double
   var id: String { room }
+  var unread: Int?, pref: Pref?, created: Double?, days: Int?, lastId: String?,
+    read: [String: Double]?, delivered: [String: Double]?, silent: Bool?, avatar: String?,
+    aliases: [String: String]?, intro: String?, announcement: String?, waiting: [Int]?,
+    until: [String: Double]?
+  func can(_ uid: Int) -> Bool { owner == uid || admins.contains(uid) }
 }
 struct Snapshot: Decodable { let me: Person, people: [Person], requests: [Int], rooms: [Room] }
 struct Message: Decodable, Identifiable {
-  let _id: String, from: Int, text: String, time: Double
+  let _id: String, from: Int, text: String
+  var time: Double?, room: String?, file: Media?, reply: String?, burn: Bool?, consumed: Bool?,
+    star: Bool?, mentions: [Int]?, reactions: [String: String]?, pinned: Bool?, recalled: Bool?,
+    options: [String]?, votes: [String: Int]?, pat: Int?
   var id: String { _id }
 }
 struct History: Decodable { let rows: [Message] }
-struct Event: Decodable { let type: String, room: String?, uid: Int?, text: String? }
+struct Event: Decodable {
+  let type: String, room: String?, uid: Int?, text: String?, pat: Int?, committed: String?
+}
 struct Dashboard: Decodable { let people: [Person], groups: Int, messages: Int }
 struct Backup: FileDocument {
   static var readableContentTypes: [UTType] { [.json] }
@@ -38,6 +83,78 @@ struct Backup: FileDocument {
 }
 struct Failure: LocalizedError { var errorDescription: String? }
 @MainActor @Observable final class Session {
+  var remember = false
+  var foreground = true
+  var shaken: Int?
+  var pushToken = ""
+  var total: Int {
+    rooms.reduce(0) {
+      $0 + (($1.pref?.quiet == true || $1.pref?.hidden == true) ? 0 : ($1.unread ?? 0))
+    }
+  }
+  private var committed = [Int: String]()
+  private var delivered = [String: String]()
+  func resume() {
+    guard remember, token.isEmpty, let saved = Vault.read(base) else { return }
+    token = saved
+    run {
+      try await self.refresh()
+      self.listen()
+    }
+  }
+  func ack(_ r: Room, read: Bool) {
+    guard let last = r.lastId, (r.unread ?? 0) > 0 else { return }
+    if !read && delivered[r.id] == last { return }
+    delivered[r.id] = last
+    Task {
+      do { _ = try await call("ack", ["room": r.id, "mid": last, "read": read]) } catch {
+        delivered[r.id] = nil
+      }
+    }
+  }
+  func notify(_ ev: Event) {
+    if let pat = ev.pat, selected == ev.room {
+      shaken = pat
+      Task {
+        try? await Task.sleep(for: .milliseconds(600))
+        shaken = nil
+      }
+    }
+    guard remember, ev.room != selected || !foreground else { return }
+    #if os(iOS)
+      if !foreground && !pushToken.isEmpty { return }
+    #endif
+    let content = UNMutableNotificationContent()
+    content.title = rooms.first { $0.id == ev.room }.map(title) ?? "PicoChat"
+    content.body = ev.text ?? "新消息"
+    content.sound = .default
+    UNUserNotificationCenter.current().add(
+      UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+  }
+  func json(_ op: String, _ body: [String: Any] = [:]) async throws -> [String: Any] {
+    try JSONSerialization.jsonObject(with: try await call(op, body)) as? [String: Any] ?? [:]
+  }
+
+  func upload(_ data: Data, _ name: String, sticker: Bool = false) async throws -> Media {
+    guard data.count <= 8_388_608 else { throw Failure(errorDescription: "文件上限为 8 MiB") }
+    return try JSONDecoder().decode(
+      Media.self,
+      from: await call(
+        "upload", ["name": name, "data": data.base64EncodedString(), "sticker": sticker]))
+  }
+  func pref(_ r: Room, _ fields: [String: Any]) {
+    run { try await self.modify("pref", fields.merging(["room": r.id]) { _, new in new }) }
+  }
+  func group(_ r: Room, _ cmd: String, _ data: [String: Any] = [:]) {
+    run {
+      try await self.modify(
+        "groupEdit", data.merging(["room": r.id, "cmd": cmd]) { _, new in new })
+    }
+  }
+  func member(_ uid: Int, _ r: Room) -> String {
+    let alias = r.aliases?[String(uid)] ?? ""
+    return alias.isEmpty ? label(user(uid)) : alias
+  }
   var base = UserDefaults.standard.string(forKey: "server") ?? "https://pico.xym.one"
   var token = ""
   var error = ""
@@ -51,6 +168,7 @@ struct Failure: LocalizedError { var errorDescription: String? }
       writing.removeAll()
     }
     typewriter = enabled
+    run { try await self.modify("typewriter", ["enabled": enabled]) }
     UserDefaults.standard.set(enabled, forKey: preferenceKey)
   }
   var snapshot: Snapshot?
@@ -106,6 +224,7 @@ struct Failure: LocalizedError { var errorDescription: String? }
     else { return }
     UserDefaults.standard.set(base, forKey: "server")
     token = value
+    if remember { Vault.save(token, base) }
     try await refresh()
     listen()
   }
@@ -113,6 +232,9 @@ struct Failure: LocalizedError { var errorDescription: String? }
     listener?.cancel()
     socket?.cancel(with: .goingAway, reason: nil)
     socket = nil
+    delivered.removeAll()
+    committed.removeAll()
+    if remember { Vault.save("", base) }
     token = ""
     snapshot = nil
     selected = nil
@@ -129,13 +251,25 @@ struct Failure: LocalizedError { var errorDescription: String? }
     guard version == v else { return }
     let firstLoad = snapshot == nil
     snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
-    if firstLoad {
-      typewriter = UserDefaults.standard.object(forKey: preferenceKey) as? Bool ?? true
+    if firstLoad || me.typewriter != nil {
+      typewriter =
+        me.typewriter ?? (UserDefaults.standard.object(forKey: preferenceKey) as? Bool ?? true)
     }
+    if firstLoad && !pushToken.isEmpty { _ = try? await call("apns", ["device": pushToken]) }
+    if remember {
+      UNUserNotificationCenter.current().setBadgeCount(total, withCompletionHandler: nil)
+      for item in rooms where item.id != selected || !foreground { ack(item, read: false) }
+    }
+    if !typewriter || room?.pref?.typing == false { if room?.owner == nil { writing = [:] } }
     if let r = room {
       let h = try await call("history", ["room": r.id])
       if version == v && selected == r.id {
         rows = try JSONDecoder().decode(History.self, from: h).rows
+        for (uid, mid) in committed where rows.contains(where: { $0.id == mid }) {
+          writing[uid] = nil
+          committed[uid] = nil
+        }
+        if foreground && rows.last?.id == r.lastId { ack(r, read: true) }
       }
     } else {
       selected = nil
@@ -144,6 +278,7 @@ struct Failure: LocalizedError { var errorDescription: String? }
   }
   func listen() {
     listener?.cancel()
+    socket?.cancel(with: .goingAway, reason: nil)
     listener = Task {
       while !Task.isCancelled && !token.isEmpty {
         guard let url = URL(string: "ws" + base.dropFirst(4) + "/live") else { return }
@@ -157,11 +292,16 @@ struct Failure: LocalizedError { var errorDescription: String? }
             guard case .string(let text) = msg, !Task.isCancelled else { continue }
             connected = true
             let ev = try JSONDecoder().decode(Event.self, from: Data(text.utf8))
-            if ev.type == "refresh" {
+            if ev.type == "message" {
+              notify(ev)
+            } else if ev.type == "refresh" {
               try await refresh()
-            } else if let current = room, ev.room == current.id, current.owner != nil || typewriter,
+            } else if let current = room, ev.room == current.id,
+              current.owner != nil || (typewriter && current.pref?.typing != false),
               let uid = ev.uid, let value = ev.text
             {
+              committed[uid] = ev.committed
+              if ev.committed != nil && current.owner == nil && writing[uid] != nil { continue }
               expiry[uid]?.cancel()
               writing[uid] = value.isEmpty ? nil : value
               expiry[uid] = Task {
@@ -184,7 +324,7 @@ struct Failure: LocalizedError { var errorDescription: String? }
     }
   }
   func typing(_ text: String, in r: Room) {
-    guard r.owner != nil || typewriter else { return }
+    guard text.isEmpty || r.owner != nil || (typewriter && r.pref?.typing != false) else { return }
     let value = r.owner != nil && !text.isEmpty ? "…" : text
     guard let data = try? JSONEncoder().encode(["room": r.id, "text": value]) else { return }
     socket?.send(.data(data)) { _ in }

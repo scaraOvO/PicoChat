@@ -1,51 +1,64 @@
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
+struct PendingMessage: Identifiable {
+  let id = UUID()
+  let body: [String: Any]
+  init(body: [String: Any]) { self.body = body }
+  var failed = false
+}
 struct Chat: View {
   @Environment(Session.self) var s
+  @Environment(\.scenePhase) var phase
   let r: Room
   let settings: () -> Void
   @State var draft = ""
-  var muted: Bool { r.muted.contains(s.me.uid) }
+  @State var privacy = false
+  @State var burn = false
+  @State var quote: Message?
+  @State var forwarded: Message?
+  @State var mentions = [Int]()
+  @State var file: Media?
+  @State var photos = false
+  @State var committing = false
+  @State var photo: PhotosPickerItem?
+  @State var sticker: PhotosPickerItem?
+  @State var picker = false
+  @State var scheduled = false
+  @State var due = Date().addingTimeInterval(3600)
+  @State var sheet = ""
+  @State var revealed = ""
+  @State var query = ""
+  @State var sender = 0
+  @State var day = Date()
+  @State var byDay = false
+  @State var filtering = false
+  @State var question = ""
+  @State var choices = ""
+  @State var pending = [PendingMessage]()
+  @Namespace private var morph
+  var muted: Bool { r.muted.contains(s.me.uid) || (r.silent == true && !r.can(s.me.uid)) }
   var writers: [Int] {
     s.writing.keys.filter { r.members.contains($0) && !r.muted.contains($0) }.sorted()
   }
+  var filtered: [Message] {
+    guard filtering else { return s.rows }
+    return s.rows.filter { m in
+      (query.isEmpty || m.text.localizedCaseInsensitiveContains(query))
+        && (sender == 0 || m.from == sender)
+        && (!byDay
+          || Calendar.current.isDate(
+            day, inSameDayAs: Date(timeIntervalSince1970: (m.time ?? 0) / 1000)))
+    }
+  }
   var body: some View {
     VStack(spacing: 0) {
-      ScrollViewReader { proxy in
-        ScrollView {
-          LazyVStack(spacing: 10) {
-            ForEach(s.rows) { m in
-              let mine = m.from == s.me.uid
-              HStack(alignment: .bottom) {
-                if mine {
-                  Spacer(minLength: 44)
-                } else if r.owner != nil {
-                  Avatar(p: s.user(m.from), size: 28)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                  if !mine && r.owner != nil {
-                    Text(s.label(s.user(m.from))).foregroundStyle(.teal).font(.caption)
-                  }
-                  Text(m.text).textSelection(.enabled)
-                  Text(Date(timeIntervalSince1970: m.time / 1000), style: .time).font(.caption2)
-                    .foregroundStyle(.secondary)
-                }.padding(11).background(
-                  mine ? Color.mint.opacity(0.22) : Color.secondary.opacity(0.1),
-                  in: RoundedRectangle(cornerRadius: 16))
-                if !mine { Spacer(minLength: 44) }
-              }
-            }
-            if s.typewriter, r.owner == nil, let uid = writers.first, let preview = s.writing[uid] {
-              Text(preview + " ▏").foregroundStyle(.secondary).padding(10).frame(
-                maxWidth: .infinity, alignment: .leading)
-            }
-            Color.clear.frame(height: 1).id("end")
-          }.padding()
-        }.onChange(of: s.rows.last?.id, initial: true) { _, _ in
-          proxy.scrollTo("end", anchor: .bottom)
-        }
-        .onChange(of: s.writing) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+      if filtering { searchPanel }
+      if let text = r.announcement, !text.isEmpty {
+        Label(text, systemImage: "megaphone").font(.caption).lineLimit(3).padding(6)
       }
+      timeline
       if r.owner != nil && !writers.isEmpty {
         HStack {
           HStack(spacing: -7) {
@@ -57,33 +70,340 @@ struct Chat: View {
           Spacer()
         }.padding(.horizontal)
       }
-      HStack {
-        TextField(muted ? "已禁言" : "消息", text: $draft).onSubmit(
-          send
-        ).textFieldStyle(.plain).disabled(muted).padding(12).background(.quaternary, in: Capsule())
-        Icon("arrow.up.circle.fill", "发送", send).font(.title).disabled(muted || draft.isEmpty)
-      }.padding()
-    }.navigationTitle(s.title(r))
+      composer
+    }.background(Color(pico: r.pref?.background).opacity(0.35))
+      .navigationTitle(s.title(r))
+      .animation(.easeInOut(duration: 0.22), value: privacy)
       .toolbar {
         ToolbarItem(placement: .principal) {
           VStack {
-            Text(s.title(r)).font(.headline)
+            HStack(spacing: 6) {
+              if r.owner == nil {
+                Avatar(p: s.peer(r), size: 23).rotationEffect(.degrees(s.shaken == nil ? 0 : 18))
+                  .animation(.spring(duration: 0.25, bounce: 0.7), value: s.shaken).onTapGesture(
+                    count: 2
+                  ) { sendBody(["pat": s.peer(r).uid]) }
+              }
+              Text(s.title(r)).font(.headline)
+            }
             Text(r.owner == nil ? s.peer(r).status : String(r.members.count) + " 人").font(.caption)
               .foregroundStyle(.secondary)
           }
         }
-        ToolbarItem { Icon("ellipsis.circle", "会话设置", settings) }
+        ToolbarItemGroup {
+          Icon("magnifyingglass", "搜索") { withAnimation { filtering.toggle() } }
+          Icon("ellipsis.circle", "会话设置", settings)
+        }
       }
-      .onChange(of: draft) { _, v in s.typing(v, in: r) }
+      .sheet(
+        isPresented: Binding(
+          get: { !sheet.isEmpty },
+          set: {
+            if !$0 {
+              sheet = ""
+              revealed = ""
+            }
+          })
+      ) {
+        NavigationStack {
+          panel.navigationTitle(sheet).toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+              Icon("xmark", "关闭") {
+                sheet = ""
+                revealed = ""
+              }
+            }
+          }
+        }
+        .textFieldStyle(PicoField()).overlay(alignment: .bottom) { Feedback() }
+        #if os(macOS)
+          .frame(width: 440, height: 470)
+        #endif
+      }
+      .onChange(of: phase) { _, p in
+        if p != .active && sheet == "阅后即焚" {
+          revealed = ""
+          sheet = ""
+        }
+      }
+      .onChange(of: draft) { _, v in
+        if committing && v.isEmpty {
+          committing = false
+          return
+        }
+        committing = false
+        if !privacy || r.owner != nil { s.typing(v, in: r) }
+      }
       .onDisappear { s.typing("", in: r) }
+      .fileImporter(isPresented: $picker, allowedContentTypes: [.data]) { result in
+        s.run {
+          let url = try result.get()
+          let access = url.startAccessingSecurityScopedResource()
+          defer { if access { url.stopAccessingSecurityScopedResource() } }
+          let data = try Data(contentsOf: url, options: .mappedIfSafe)
+          file = try await s.upload(data, url.lastPathComponent)
+        }
+      }
+      .photosPicker(
+        isPresented: $photos, selection: $photo, matching: .any(of: [.images, .videos]),
+        preferredItemEncoding: .current
+      )
+      .onChange(of: photo) { _, item in
+        s.run {
+          defer { photo = nil }
+          if let item, let bytes = try await item.loadTransferable(type: Data.self) {
+            file = try await s.upload(
+              bytes,
+              "PicoChat." + (item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"))
+          }
+        }
+      }
+      .onChange(of: sticker) { _, item in
+        s.run {
+          defer { sticker = nil }
+          if let bytes = try await item?.loadTransferable(type: Data.self) {
+            _ = try await s.upload(bytes, "sticker.png", sticker: true)
+            try await s.refresh()
+          }
+        }
+      }
+      .sensoryFeedback(.impact, trigger: s.shaken) { _, v in v == s.me.uid }
+  }
+  var searchPanel: some View {
+    VStack {
+      TextField("搜索消息", text: $query)
+      HStack {
+        Picker("发送者", selection: $sender) {
+          Text("全部").tag(0)
+          ForEach(r.members, id: \.self) { uid in Text(s.member(uid, r)).tag(uid) }
+        }.labelsHidden()
+        Toggle("日期", isOn: $byDay).fixedSize()
+        if byDay { DatePicker("", selection: $day, displayedComponents: .date).labelsHidden() }
+      }
+    }.padding(.horizontal)
+  }
+  var timeline: some View {
+    ScrollViewReader { proxy in
+      VStack(spacing: 0) {
+        ForEach(s.rows.filter { $0.pinned == true }) { m in
+          Button {
+            filtering = false
+            proxy.scrollTo(m.id, anchor: .center)
+          } label: {
+            Label(m.text, systemImage: "pin.fill").font(.caption).lineLimit(1)
+          }
+        }
+        ScrollView {
+          LazyVStack(spacing: 10) {
+            ForEach(filtered) { m in
+              ChatBubble(
+                m: m, r: r, quote: { quote = $0 },
+                forward: {
+                  forwarded = $0
+                  sheet = "转发"
+                },
+                open: {
+                  revealed = $0
+                  sheet = "阅后即焚"
+                }, pat: { sendBody(["pat": $0]) }
+              )
+              .matchedGeometryEffect(
+                id: (m.id == s.rows.last?.id && m.from != s.me.uid && r.owner == nil
+                  && writers.isEmpty) ? "live-\(m.from)-\(m.text)" : m.id, in: morph,
+                properties: .position
+              )
+              .id(m.id).transition(
+                .asymmetric(
+                  insertion: .opacity.combined(with: .scale(scale: 0.97, anchor: .bottomLeading)),
+                  removal: .opacity))
+            }
+            ForEach(pending) { x in
+              HStack {
+                Spacer()
+                Text(x.body["text"] as? String ?? "")
+                if x.failed {
+                  Button("失败 · 重试") {
+                    pending.removeAll { $0.id == x.id }
+                    sendBody(x.body)
+                  }
+                } else {
+                  ProgressView().controlSize(.small)
+                }
+              }.font(.caption)
+            }
+            if s.typewriter && r.pref?.typing != false && r.owner == nil, let uid = writers.first,
+              let text = s.writing[uid]
+            {
+              HStack(spacing: 3) {
+                Text(text)
+                Cursor()
+              }.padding(11).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16)).frame(
+                maxWidth: .infinity, alignment: .leading
+              ).matchedGeometryEffect(id: "live-\(uid)-\(text)", in: morph, properties: .position)
+                .transition(.opacity)
+            }
+            Color.clear.frame(height: 1).id("end")
+          }.padding().animation(.spring(duration: 0.26), value: s.rows.last?.id).animation(
+            .easeInOut(duration: 0.22), value: writers)
+        }.onChange(of: s.rows.last?.id, initial: true) { _, _ in
+          if !filtering { proxy.scrollTo("end", anchor: .bottom) }
+        }
+        .onChange(of: s.writing) { _, _ in if !filtering { proxy.scrollTo("end", anchor: .bottom) }
+        }
+      }
+    }
+  }
+  var composer: some View {
+    VStack(spacing: 6) {
+      if burn || scheduled || file != nil || quote != nil || !mentions.isEmpty {
+        HStack {
+          if burn { Image(systemName: "flame") }
+          if scheduled { Text(due, format: .dateTime) }
+          if let file { Text(file.name) }
+          if let quote { Text("↪ " + quote.text) }
+          if !mentions.isEmpty { Text("@" + String(mentions.count)) }
+          Spacer()
+          Icon("xmark", "清除选项") { clear() }
+        }.font(.caption).lineLimit(1)
+      }
+      HStack(spacing: 9) {
+        Menu {
+          Button("照片或视频", systemImage: "photo") { photos = true }
+          Button("文件", systemImage: "paperclip") { picker = true }
+          Button("表情包", systemImage: "face.smiling") { sheet = "表情包" }
+          Button("定时发送", systemImage: "clock") { sheet = "定时发送" }
+          Button("阅后即焚", systemImage: "flame") {
+            burn = true
+            protect()
+          }
+          if r.owner != nil {
+            Button("发起投票", systemImage: "chart.bar") { sheet = "发起投票" }
+            Menu("提醒成员") {
+              if r.can(s.me.uid) { Button("所有人") { mention(0) } }
+              ForEach(r.members, id: \.self) { uid in Button(s.member(uid, r)) { mention(uid) } }
+            }
+          }
+        } label: {
+          Image(systemName: "plus.circle").font(.title2)
+        }.disabled(muted)
+        SafeComposer(
+          value: $draft, hint: muted ? "已禁言" : privacy ? "隐私输入" : "消息", protect: protect,
+          submit: send
+        )
+        .frame(height: 24).modifier(PicoGlass()).disabled(muted)
+        if r.owner == nil {
+          Image(systemName: privacy ? "eye.slash.fill" : "eye").frame(width: 28, height: 36)
+            .foregroundStyle(privacy ? Color.orange : Color.secondary).contentShape(Rectangle())
+            .onLongPressGesture(minimumDuration: 0.35, perform: protect).onTapGesture(
+              perform: protect
+            ).accessibilityLabel("本次隐私输入").accessibilityAddTraits(.isButton).accessibilityAction {
+              protect()
+            }
+        }
+        Icon("arrow.up.circle.fill", "发送", send).font(.title).disabled(
+          muted || draft.isEmpty && file == nil)
+      }
+    }.padding(12)
+  }
+  @ViewBuilder var panel: some View {
+    switch sheet {
+    case "阅后即焚":
+      VStack {
+        Text(revealed)
+        Text("10 秒后关闭").font(.caption)
+      }.padding().task {
+        try? await Task.sleep(for: .seconds(10))
+        if !Task.isCancelled {
+          revealed = ""
+          sheet = ""
+        }
+      }
+    case "转发":
+      List(s.rooms) { x in
+        Button(s.title(x)) {
+          if let forwarded {
+            s.run {
+              try await s.modify("send", ["room": x.id, "source": r.id, "forward": forwarded.id])
+              sheet = ""
+            }
+          }
+        }
+      }
+    case "定时发送":
+      Form {
+        DatePicker("时间", selection: $due, in: Date()...)
+        Button("应用于下一条") {
+          protect()
+          scheduled = true
+          sheet = ""
+        }
+      }
+    case "发起投票":
+      Form {
+        TextField("问题", text: $question)
+        TextField("选项，用逗号分隔", text: $choices)
+        Button("发布") {
+          let items = choices.split(whereSeparator: { $0 == "," || $0 == "，" }).map(String.init)
+          sendBody(["options": items, "text": question])
+          sheet = ""
+        }
+      }
+    default:
+      ScrollView {
+        PhotosPicker(selection: $sticker, matching: .images) { Label("添加表情", systemImage: "plus") }
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 74))]) {
+          ForEach(s.me.stickers ?? []) { m in
+            Button {
+              sendBody(["file": m.key])
+              sheet = ""
+            } label: {
+              MediaView(media: m, room: r.id, small: true)
+            }
+          }
+        }
+      }.padding()
+    }
+  }
+  func mention(_ uid: Int) {
+    if !mentions.contains(uid) { mentions.append(uid) }
+    draft += "@" + (uid == 0 ? "所有人" : s.member(uid, r)) + " "
+  }
+  func protect() {
+    privacy = true
+    s.typing("", in: r)
+  }
+  func clear() {
+    burn = false
+    scheduled = false
+    file = nil
+    quote = nil
+    mentions = []
   }
   func send() {
-    guard !muted, !draft.isEmpty else { return }
-    let value = draft
+    guard !muted, !draft.isEmpty || file != nil else { return }
+    var body: [String: Any] = ["text": draft]
+    if burn { body["burn"] = true }
+    if scheduled { body["due"] = Int(due.timeIntervalSince1970 * 1000) }
+    if let quote { body["reply"] = quote.id }
+    if let file { body["file"] = file.key }
+    if !mentions.isEmpty { body["mentions"] = mentions }
+    committing = !draft.isEmpty && !scheduled
+    sendBody(body)
     draft = ""
+    privacy = false
+    clear()
+  }
+  func sendBody(_ body: [String: Any]) {
+    let x = PendingMessage(body: body)
+    pending.append(x)
     s.run {
-      do { try await s.modify("send", ["room": r.id, "text": value]) } catch {
-        if draft.isEmpty { draft = value }
+      do {
+        _ = try await s.call("send", body.merging(["room": r.id]) { _, v in v })
+        pending.removeAll { $0.id == x.id }
+        if body["due"] != nil { s.error = "已安排发送" }
+        try await s.refresh()
+      } catch {
+        if let i = pending.firstIndex(where: { $0.id == x.id }) { pending[i].failed = true }
         throw error
       }
     }
@@ -100,6 +420,7 @@ struct RoomSettings: View {
   @State var target = 0
   var body: some View {
     Form {
+      ChatOptions(r: r)
       if r.title == nil {
         PersonRow(p: s.peer(r))
         Text(s.peer(r).bio)
@@ -123,6 +444,13 @@ struct RoomSettings: View {
                   Button(r.admins.contains(uid) ? "撤销管理员" : "设为管理员") { manage("admin", uid) }
                 }
                 Button(r.muted.contains(uid) ? "解除禁言" : "禁言") { manage("mute", uid) }
+                Button("禁言 1 小时") { s.group(r, "timed", ["uid": uid, "minutes": 60]) }
+                if owner {
+                  Button("转让群主") {
+                    target = uid
+                    confirm = "transfer"
+                  }
+                }
                 Button("移出群聊", role: .destructive) {
                   target = uid
                   confirm = "kick"
@@ -152,7 +480,9 @@ struct RoomSettings: View {
         "确认操作？", isPresented: Binding(get: { !confirm.isEmpty }, set: { if !$0 { confirm = "" } }),
         presenting: confirm
       ) { cmd in
-        Button("确认", role: .destructive) { manage(cmd, target) }
+        Button(cmd == "transfer" ? "确认转让群主" : "确认", role: .destructive) {
+          if cmd == "transfer" { s.group(r, cmd, ["uid": target]) } else { manage(cmd, target) }
+        }
       }
   }
   func manage(_ cmd: String, _ uid: Int = 0) {

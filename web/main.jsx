@@ -268,6 +268,86 @@ function Login() {
     </main>
   );
 }
+function Attachment({ file, room, sticker = false }) {
+  const [url, set] = state("");
+  const box = useRef(null),
+    [shown, show] = state(false);
+  effect(() => {
+    const obs = new IntersectionObserver((entries) => {
+      if (entries.some((x) => x.isIntersecting)) {
+        show(true);
+        obs.disconnect();
+      }
+    });
+    obs.observe(box.current);
+    return () => obs.disconnect();
+  }, []);
+  effect(() => {
+    if (!shown) return;
+    let stop = false,
+      object;
+    api("download", { key: file.key, room })
+      .then((v) => {
+        if (stop) return;
+        object = URL.createObjectURL(
+          new Blob([Uint8Array.from(atob(v.data), (x) => x.charCodeAt(0))], {
+            type: file.mime,
+          }),
+        );
+        set(object);
+      })
+      .catch(() => {});
+    return () => {
+      stop = true;
+      if (object) URL.revokeObjectURL(object);
+    };
+  }, [file.key, room, shown]);
+  return (
+    <div ref={box} className={sticker ? "sticker" : "attachment"}>
+      {url && file.mime.startsWith("image/") && (
+        <img src={url} alt={file.name} />
+      )}
+      {url && file.mime.startsWith("video/") && (
+        <video preload="metadata" controls src={url} />
+      )}
+      {!sticker && (
+        <a href={url || undefined} download={file.name}>
+          <Download size={14} /> {url ? "下载原件" : "加载中…"}
+        </a>
+      )}
+    </div>
+  );
+}
+function upload(f, sticker = false) {
+  if (!f?.size || f.size > 8388608) throw Error("文件上限 8 MiB");
+  return new Promise((ok, fail) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      api("upload", {
+        name: f.name,
+        sticker,
+        data: reader.result.split(",")[1],
+      }).then(ok, fail);
+    reader.onerror = fail;
+    reader.readAsDataURL(f);
+  });
+}
+function Once({ text, close }) {
+  effect(() => {
+    const timer = setTimeout(close, 10000);
+    window.addEventListener("blur", close);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("blur", close);
+    };
+  }, []);
+  return (
+    <div className="once">
+      {text}
+      <small>10 秒后关闭</small>
+    </div>
+  );
+}
 function App() {
   const [s, set] = state(null),
     [rid, select] = state(""),
@@ -287,6 +367,59 @@ function App() {
     timers = useRef({}),
     end = useRef(),
     seq = useRef(0);
+  const [opts, options] = state({}),
+    [focus, choose] = state(null),
+    [tools, extra] = state({}),
+    [filter, search] = state({}),
+    [hidden, reveal] = state(false),
+    [outbox, queue] = state([]),
+    [category, groupBy] = state(""),
+    [secret, protect] = state(false),
+    [shake, nudge] = state(0);
+  const privateRef = useRef(false),
+    press = useRef(),
+    seen = useRef({}),
+    activeRoom = useRef("");
+  activeRoom.current = rid;
+  effect(() => {
+    if (modal !== "阅后即焚" && tools.text) extra({});
+  }, [modal]);
+  const [invitation, invite] = state(
+    new URLSearchParams(location.search).get("join") || "",
+  );
+  effect(() => {
+    if (!s) return;
+    const count = s.rooms.reduce(
+      (a, x) => a + (x.pref?.hidden || x.pref?.quiet ? 0 : x.unread || 0),
+      0,
+    );
+    document.title = (count ? "(" + count + ") " : "") + "PicoChat";
+    if (navigator.setAppBadge) navigator.setAppBadge(count).catch(() => {});
+    for (const x of s.rooms)
+      if (x.lastId && x.unread && seen.current[x.room] !== x.lastId) {
+        seen.current[x.room] = x.lastId;
+        api("ack", { room: x.room, mid: x.lastId }).catch(
+          () => delete seen.current[x.room],
+        );
+      }
+  }, [s]);
+  effect(() => {
+    const read = () => {
+      if (
+        document.visibilityState === "visible" &&
+        r?.unread &&
+        rows.at(-1)?._id === r.lastId
+      )
+        run(() => api("ack", { room: rid, mid: r.lastId, read: true }));
+    };
+    read();
+    document.addEventListener("visibilitychange", read);
+    return () => document.removeEventListener("visibilitychange", read);
+  }, [rows, rid]);
+  effect(() => {
+    if (modal === "群资料" && rid)
+      run(async () => extra(await api("groupInfo", { room: rid })));
+  }, [s, modal, rid]);
   function toast(m) {
     tell(m);
     clearTimeout(timers.current.toast);
@@ -324,10 +457,40 @@ function App() {
       w.onmessage = (e) => {
         let v = JSON.parse(e.data);
         if (v.type === "refresh") return run(sync);
+        if (v.type === "message") {
+          if (v.pat) {
+            nudge(v.pat);
+            navigator.vibrate?.(50);
+            setTimeout(() => nudge(0), 650);
+          }
+          if (
+            (document.hidden || v.room !== activeRoom.current) &&
+            window.Notification?.permission === "granted"
+          ) {
+            const note = new Notification("PicoChat", {
+              body: v.text,
+              icon: "/icon.png",
+            });
+            note.onclick = () => {
+              window.focus();
+              go(v.room);
+            };
+          }
+          return;
+        }
         let key = v.room + ":" + v.uid;
         clearTimeout(timers.current[key]);
         const update = (text) =>
           write((old) => ({ ...old, [key]: { ...v, text } }));
+        if (v.committed) {
+          write((old) =>
+            old[key]?.text
+              ? { ...old, [key]: { ...old[key], committed: v.committed } }
+              : old,
+          );
+          timers.current[key] = setTimeout(() => update(""), 1200);
+          return;
+        }
         update(v.text);
         timers.current[key] = setTimeout(() => update(""), 5500);
       };
@@ -346,7 +509,35 @@ function App() {
     if (r)
       run(async () => {
         const h = await api("history", { room: rid });
-        if (!cancelled) hist(h.rows);
+        if (!cancelled) {
+          const next = h.rows.at(-1);
+          const preview = document.querySelector(".bubble.preview");
+          if (
+            preview &&
+            next?.from !== s.me.uid &&
+            next?.text === preview.firstChild?.textContent
+          ) {
+            const before = preview.getBoundingClientRect();
+            hist(h.rows);
+            requestAnimationFrame(() => {
+              const el = document.getElementById(next._id);
+              if (el) {
+                const after = el.getBoundingClientRect();
+                el.animate(
+                  [
+                    {
+                      transform:
+                        "translateY(" + (before.top - after.top) + "px)",
+                      opacity: 0.68,
+                    },
+                    { transform: "none", opacity: 1 },
+                  ],
+                  { duration: 220, easing: "ease-out" },
+                );
+              }
+            });
+          } else hist(h.rows);
+        }
       });
     else if (s && rid) go("");
     return () => {
@@ -372,9 +563,14 @@ function App() {
   const friends = rooms.filter((x) => !x.title).map(peer),
     owner = r?.owner === me.uid,
     can = owner || r?.admins.includes(me.uid);
-  const active = Object.values(writers).filter(
+  const active = (
+    r?.title || (me.typewriter !== false && r?.pref?.typing !== false)
+      ? Object.values(writers)
+      : []
+  ).filter(
     (v) =>
       v.room === rid &&
+      !rows.some((row) => row._id === v.committed) &&
       v.text &&
       r?.members.includes(v.uid) &&
       !r.muted.includes(v.uid),
@@ -419,13 +615,24 @@ function App() {
     );
   }
   function typing(value) {
-    if (ws.current?.readyState === 1 && r)
+    if (
+      ws.current?.readyState === 1 &&
+      r &&
+      (!value ||
+        r.title ||
+        (me.typewriter !== false &&
+          r.pref?.typing !== false &&
+          !privateRef.current))
+    )
       ws.current.send(
         JSON.stringify({ room: rid, text: r.title && value ? "…" : value }),
       );
   }
   function go(id) {
     typing("");
+    privacy(false);
+    options({});
+    search({});
     hist([]);
     draft("");
     pick(false);
@@ -433,8 +640,7 @@ function App() {
     open("");
   }
   function change(v) {
-    draft(v);
-    typing(v);
+    typed(v);
   }
   function act(op, data, msg = "", close = true) {
     return run(async () => {
@@ -487,20 +693,112 @@ function App() {
       hour: "2-digit",
       minute: "2-digit",
     });
-  async function send(e) {
-    e.preventDefault();
-    if (!text.trim()) return;
-    const value = text;
-    change("");
-    pick(false);
-    try {
-      await api("send", { room: rid, text: value });
-      await sync();
-    } catch (e) {
-      toast(e.message);
-      draft((x) => x || value);
-    }
+  const locked = r && (r.muted.includes(me.uid) || (r.silent && !can));
+  const label = (uid) => r?.aliases?.[uid] || name(user(uid));
+  const preference = (patch) => act("pref", { room: rid, ...patch }, "", false);
+  const editGroup = (cmd, params = {}) =>
+    act("groupEdit", { room: rid, cmd, ...params }, "已更新", false);
+  const msg = (cmd, m = focus, data = {}) =>
+    act(
+      "message",
+      { room: m.room, mid: m._id, cmd, ...data },
+      "",
+      modal === "消息",
+    );
+  const more = (key, title) =>
+    run(async () => {
+      extra(await api(key));
+      open(title);
+    });
+  function privacy(on) {
+    privateRef.current = on;
+    protect(on);
+    if (on) typing("");
   }
+  function hold(fn) {
+    return {
+      onPointerDown: () => {
+        clearTimeout(press.current);
+        press.current = setTimeout(fn, 480);
+      },
+      onPointerUp: () => clearTimeout(press.current),
+      onPointerCancel: () => clearTimeout(press.current),
+      onPointerLeave: () => clearTimeout(press.current),
+      onContextMenu: (e) => {
+        e.preventDefault();
+        clearTimeout(press.current);
+        fn();
+      },
+    };
+  }
+  function actionMenu(m) {
+    choose(m);
+    open("消息");
+  }
+  function receipt(m) {
+    if (m.from !== me.uid) return "";
+    const others = r.members.filter((x) => x !== me.uid);
+    return others.length && others.every((x) => r.read?.[x] >= m.time)
+      ? "已读"
+      : others.some((x) => r.delivered?.[x] >= m.time)
+        ? "已送达"
+        : "已发送";
+  }
+  function sendData(data) {
+    const item = {
+      ...data,
+      id: crypto.randomUUID?.() || String(Date.now() + Math.random()),
+      failed: false,
+    };
+    queue((x) => [...x, item]);
+    run(async () => {
+      try {
+        const sent = await api("send", data);
+        queue((x) => x.filter((y) => y.id !== item.id));
+        if (sent.scheduled) {
+          typing("");
+          toast("已安排发送");
+        }
+        await sync();
+      } catch (e) {
+        queue((x) =>
+          x.map((y) => (y.id === item.id ? { ...y, failed: true } : y)),
+        );
+        throw e;
+      }
+    });
+  }
+  function send(e) {
+    e.preventDefault();
+    if (locked || (!text.trim() && !opts.file)) return;
+    sendData({ ...opts, room: rid, text });
+    draft("");
+    privacy(false);
+    options({});
+    pick(false);
+  }
+  function typed(v) {
+    draft(v);
+    if (!privateRef.current || r.title) typing(v);
+  }
+  const matches = (m) =>
+    (!filter.files || m.file) &&
+    (!filter.star || m.star) &&
+    (!filter.from || m.from === Number(filter.from)) &&
+    (!filter.q || m.text.toLowerCase().includes(filter.q.toLowerCase())) &&
+    (!filter.date ||
+      new Date(m.time).toDateString() ===
+        new Date(filter.date + "T00:00:00").toDateString());
+  const toggle = (key, title, defaultOn = false) => (
+    <label className="line">
+      <input
+        type="checkbox"
+        checked={r.pref?.[key] ?? defaultOn}
+        onChange={(e) => preference({ [key]: e.target.checked })}
+      />
+      {title}
+    </label>
+  );
   return (
     <div className={"layout " + (r ? "selected" : "")}>
       <nav>
@@ -545,6 +843,32 @@ function App() {
             onChange={(e) => query(e.target.value)}
           />
         </div>
+        {invitation && (
+          <button
+            className="link"
+            onClick={() =>
+              run(async () => {
+                await api("join", { code: invitation });
+                invite("");
+                history.replaceState(null, "", "/");
+                toast("入群申请已发送");
+              })
+            }
+          >
+            申请加入邀请的群聊
+          </button>
+        )}
+        {hidden && <button onClick={() => reveal(false)}>隐藏会话 ×</button>}
+        {tab && (
+          <select value={category} onChange={(e) => groupBy(e.target.value)}>
+            <option value="">全部分组</option>
+            {[
+              ...new Set(rooms.map((x) => x.pref?.category).filter(Boolean)),
+            ].map((x) => (
+              <option key={x}>{x}</option>
+            ))}
+          </select>
+        )}
         {!live && <center>正在重新连接…</center>}
         {requests.length > 0 && (
           <button className="row link" onClick={() => open("好友申请")}>
@@ -554,7 +878,9 @@ function App() {
         {rooms
           .filter(
             (x) =>
-              (!tab || !x.title) &&
+              (tab
+                ? !x.title && (!category || x.pref?.category === category)
+                : !!x.pref?.hidden === hidden) &&
               title(x).toLowerCase().includes(q.toLowerCase()),
           )
           .map((x) => (
@@ -563,7 +889,13 @@ function App() {
               className={"row " + (x === r ? "chosen" : "")}
               onClick={() => go(x.room)}
             >
-              {avatar(peer(x), x.title)}
+              {x.avatar ? (
+                <span className="avatar">
+                  <img src={x.avatar} />
+                </span>
+              ) : (
+                avatar(peer(x), x.title)
+              )}
               <div className="grow">
                 <b>{title(x)}</b>
                 <small>
@@ -573,7 +905,12 @@ function App() {
                       (x.title ? x.members.length + " 位成员" : peer(x).status)}
                 </small>
               </div>
-              <small>{time(x.time)}</small>
+              <small>
+                {x.pref?.pin ? "📌" : ""}
+                {x.pref?.quiet ? "静音 " : ""}
+                {time(x.time)}
+                {x.unread > 0 && <b className="count">{x.unread}</b>}
+              </small>
             </button>
           ))}
         {!rooms.length && (
@@ -597,7 +934,20 @@ function App() {
           <>
             <header>
               {btn(ChevronLeft, "返回", () => go(""))}
-              {avatar(peer(r), r.title)}
+              <span
+                className={shake ? "shake" : ""}
+                onDoubleClick={() =>
+                  !r.title && sendData({ room: rid, pat: peer(r).uid })
+                }
+              >
+                {r.avatar ? (
+                  <span className="avatar">
+                    <img src={r.avatar} />
+                  </span>
+                ) : (
+                  avatar(peer(r), r.title)
+                )}
+              </span>
               <div className="grow">
                 <b>
                   {title(r)} <em>{!r.title && peer(r).badge}</em>
@@ -606,35 +956,181 @@ function App() {
                   {r.title ? r.members.length + " 位成员" : peer(r).status}
                 </small>
               </div>
+              {btn(Search, "查找记录", () => search({ show: !filter.show }))}
               {btn(Ellipsis, "会话设置", () => open("会话设置"))}
             </header>
-            <div className="stream">
-              {rows.map((m, i) => (
+            {r.announcement && <div className="strip">📢 {r.announcement}</div>}
+            {rows
+              .filter((m) => m.pinned)
+              .map((m) => (
+                <button
+                  className="strip"
+                  key={m._id}
+                  onClick={() => {
+                    search({});
+                    setTimeout(
+                      () =>
+                        document
+                          .getElementById(m._id)
+                          ?.scrollIntoView({ block: "center" }),
+                      60,
+                    );
+                  }}
+                >
+                  📌 {m.text.slice(0, 50)}
+                </button>
+              ))}
+            {filter.show && (
+              <div className="line filters">
+                <input
+                  type="search"
+                  placeholder="搜索消息"
+                  value={filter.q || ""}
+                  onChange={(e) => search({ ...filter, q: e.target.value })}
+                />
+                <input
+                  type="date"
+                  onChange={(e) => search({ ...filter, date: e.target.value })}
+                />
+                <select
+                  onChange={(e) => search({ ...filter, from: e.target.value })}
+                >
+                  <option value="">全部成员</option>
+                  {r.members.map((x) => (
+                    <option key={x} value={x}>
+                      {label(x)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  onClick={() => search({ ...filter, files: !filter.files })}
+                >
+                  {filter.files ? "全部" : "文件"}
+                </button>
+                <button onClick={() => search({})}>
+                  <X />
+                </button>
+              </div>
+            )}
+            <div
+              className="stream"
+              style={{ backgroundColor: r.pref?.background || undefined }}
+            >
+              {rows.filter(matches).map((m, i, list) => (
                 <React.Fragment key={m._id}>
                   {(!i ||
-                    new Date(rows[i - 1].time).toDateString() !==
+                    new Date(list[i - 1].time).toDateString() !==
                       new Date(m.time).toDateString()) && (
                     <center>
-                      <span>
-                        {new Date(m.time).toLocaleDateString("zh-CN")}
-                      </span>
+                      <span>{new Date(m.time).toLocaleDateString()}</span>
                     </center>
                   )}
                   <div
-                    className={"bubble " + (m.from === me.uid ? "mine" : "")}
+                    id={m._id}
+                    className={
+                      "bubble " +
+                      (m.from === me.uid ? "mine" : "") +
+                      (m.mentions?.some((x) => !x || x === me.uid)
+                        ? " mentioned"
+                        : "")
+                    }
+                    {...hold(() => actionMenu(m))}
+                    onDoubleClick={() =>
+                      !m.recalled && !m.burn && msg("react", m, { emoji: "👍" })
+                    }
                   >
-                    {r.title && m.from !== me.uid && (
-                      <strong>{name(user(m.from))}</strong>
+                    {r.title && (
+                      <strong
+                        className={shake === m.from ? "shake" : ""}
+                        onClick={() => {
+                          if (m.from !== me.uid)
+                            sendData({ room: rid, pat: m.from });
+                        }}
+                      >
+                        {label(m.from)}
+                      </strong>
                     )}
-                    {m.text}
-                    <time>{time(m.time)}</time>
+                    {m.reply && (
+                      <blockquote>
+                        {rows.find((q) => q._id === m.reply)?.text ||
+                          "原消息不可用"}
+                      </blockquote>
+                    )}
+                    {m.file && <Attachment file={m.file} room={rid} />}
+                    {m.burn && !m.consumed ? (
+                      <button
+                        onClick={() =>
+                          run(async () => {
+                            const v = await api("message", {
+                              room: rid,
+                              mid: m._id,
+                              cmd: "open",
+                            });
+                            extra(v);
+                            open("阅后即焚");
+                          })
+                        }
+                      >
+                        🔥 点击查看
+                      </button>
+                    ) : (
+                      m.text
+                    )}
+                    {m.options?.map((o, j) => (
+                      <button
+                        className={m.votes?.[me.uid] === j ? "chosen" : ""}
+                        key={j}
+                        onClick={() => msg("vote", m, { index: j })}
+                      >
+                        {o} ·{" "}
+                        {
+                          Object.values(m.votes || {}).filter((x) => x === j)
+                            .length
+                        }
+                      </button>
+                    ))}
+                    <time>
+                      {m.star ? "★ " : ""}
+                      {time(m.time)} {receipt(m)}
+                    </time>
+                    <button
+                      className="dots"
+                      aria-label="消息操作"
+                      onClick={() => actionMenu(m)}
+                    >
+                      ···
+                    </button>
+                    {m.reactions && (
+                      <div>{Object.values(m.reactions).join(" ")}</div>
+                    )}
                   </div>
                 </React.Fragment>
               ))}
+              {outbox
+                .filter((x) => x.room === rid)
+                .map((x) => (
+                  <div key={x.id} className="bubble mine">
+                    {x.text}
+                    <small>
+                      {x.failed ? (
+                        <button
+                          onClick={() => {
+                            queue((old) => old.filter((y) => y.id !== x.id));
+                            sendData(x);
+                          }}
+                        >
+                          发送失败 · 重试
+                        </button>
+                      ) : (
+                        "发送中…"
+                      )}
+                    </small>
+                  </div>
+                ))}
               {!r.title &&
                 active.map((v) => (
                   <div key={v.uid} className="bubble preview">
-                    {v.text} ▏
+                    {v.text} <span className="cursor">▏</span>
                   </div>
                 ))}
               <div ref={end} />
@@ -659,25 +1155,57 @@ function App() {
                   ))}
                 </div>
               )}
+              {Object.keys(opts).length > 0 && (
+                <div className="strip">
+                  {opts.reply ? "引用 " : ""}
+                  {opts.file ? "附件 " : ""}
+                  {opts.burn ? "🔥 阅后即焚 " : ""}
+                  {opts.due ? new Date(opts.due).toLocaleString() : ""}
+                  {opts.mentions?.map((x) => " @" + (x ? label(x) : "所有人"))}
+                  <button onClick={() => options({})}>
+                    <X size={15} />
+                  </button>
+                </div>
+              )}
               <form onSubmit={send}>
+                <button
+                  type="button"
+                  aria-label="更多功能"
+                  onClick={() => open("更多功能")}
+                >
+                  <Plus />
+                </button>
                 {btnSmile()}
                 <input
-                  disabled={r.muted.includes(me.uid)}
+                  disabled={locked}
                   value={text}
                   maxLength={4000}
-                  onChange={(e) => change(e.target.value)}
+                  onPaste={() => privacy(true)}
+                  onDrop={() => privacy(true)}
+                  onChange={(e) => {
+                    if (e.nativeEvent.inputType?.includes("Paste"))
+                      privacy(true);
+                    typed(e.target.value);
+                  }}
                   placeholder={
-                    r.muted.includes(me.uid)
-                      ? "你已被禁言"
-                      : r.title
-                        ? "输入消息"
-                        : "实时输入 · 对方可见"
+                    locked ? "已禁言" : secret ? "隐私输入" : "输入消息"
                   }
                 />
+                {!r.title && (
+                  <button
+                    type="button"
+                    title="长按开启本次隐私输入"
+                    {...hold(() => privacy(true))}
+                    onClick={() => privacy(true)}
+                    className={secret ? "chosen" : ""}
+                  >
+                    {secret ? <EyeOff /> : <Eye />}
+                  </button>
+                )}
                 <button
                   title="发送"
                   className="primary"
-                  disabled={!text.trim() || r.muted.includes(me.uid)}
+                  disabled={locked || (!text.trim() && !opts.file)}
                 >
                   <Send />
                 </button>
@@ -698,6 +1226,527 @@ function App() {
               <h2>{modal}</h2>
               {btn(X, "关闭", () => open(""))}
             </header>
+            {modal === "阅后即焚" && (
+              <Once
+                text={tools.text}
+                close={() => {
+                  extra({});
+                  open("");
+                }}
+              />
+            )}
+            {modal === "消息" && focus && (
+              <>
+                <div className="actions">
+                  {!focus.burn && !focus.recalled && (
+                    <>
+                      {["👍", "❤️", "😂", "🎉", "😮", "😢"].map((emoji) => (
+                        <button
+                          key={emoji}
+                          onClick={() => msg("react", focus, { emoji })}
+                        >
+                          {emoji}
+                        </button>
+                      ))}
+                      <button
+                        onClick={() =>
+                          run(async () => {
+                            await navigator.clipboard.writeText(focus.text);
+                            open("");
+                          })
+                        }
+                      >
+                        复制
+                      </button>
+                      <button
+                        onClick={() => {
+                          options({ ...opts, reply: focus._id });
+                          open("");
+                        }}
+                      >
+                        引用
+                      </button>
+                      <button onClick={() => open("转发")}>转发</button>
+                      <button onClick={() => msg("star")}>
+                        {focus.star ? "取消收藏" : "收藏"}
+                      </button>
+                      {can && (
+                        <button onClick={() => msg("pin")}>
+                          {focus.pinned ? "取消置顶" : "置顶"}
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {!focus.recalled && (focus.from === me.uid || can) && (
+                    <button onClick={() => msg("recall")}>撤回</button>
+                  )}
+                  {!focus.recalled && (
+                    <button className="danger" onClick={() => msg("delete")}>
+                      删除
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+            {modal === "转发" &&
+              rooms.map((x) => (
+                <button
+                  key={x.room}
+                  onClick={() => {
+                    sendData({
+                      room: x.room,
+                      source: focus.room,
+                      forward: focus._id,
+                    });
+                    go(x.room);
+                  }}
+                >
+                  {title(x)}
+                </button>
+              ))}
+            {modal === "更多功能" && r && (
+              <>
+                <div className="actions">
+                  <label className="link">
+                    图片 / 视频 / 文件
+                    <input
+                      hidden
+                      type="file"
+                      onChange={(e) =>
+                        run(async () => {
+                          const file = await upload(e.target.files[0]);
+                          options({ ...opts, file: file.key });
+                          open("");
+                          toast(file.name);
+                        })
+                      }
+                    />
+                  </label>
+                  <button
+                    onClick={() => {
+                      options({ ...opts, burn: true });
+                      privacy(true);
+                      open("");
+                    }}
+                  >
+                    阅后即焚
+                  </button>
+                  <button onClick={() => open("定时发送")}>定时发送</button>
+                  <button onClick={() => open("拍一拍")}>拍一拍</button>
+                  {r.title && (
+                    <>
+                      <button onClick={() => open("投票")}>投票</button>
+                      <button onClick={() => open("提醒")}>@ 成员</button>
+                    </>
+                  )}
+                  <label className="link">
+                    添加表情
+                    <input
+                      hidden
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) =>
+                        run(async () => {
+                          await upload(e.target.files[0], true);
+                          await sync();
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+                <div className="actions">
+                  {me.stickers?.map((file) => (
+                    <button
+                      key={file.key}
+                      onClick={() => {
+                        sendData({ room: rid, file: file.key });
+                        open("");
+                      }}
+                    >
+                      <Attachment sticker file={file} />
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            {modal === "定时发送" && (
+              <form
+                onSubmit={form((d) => {
+                  privacy(true);
+                  options({ ...opts, due: new Date(d.when).getTime() });
+                  open("");
+                })}
+              >
+                <input type="datetime-local" required name="when" />
+                <button className="primary">应用于下一条</button>
+              </form>
+            )}
+            {modal === "投票" && (
+              <form
+                onSubmit={form((d) => {
+                  sendData({
+                    room: rid,
+                    text: d.title,
+                    options: d.choices.split("\n").filter(Boolean),
+                  });
+                  open("");
+                })}
+              >
+                <input name="title" required placeholder="问题" />
+                <textarea
+                  required
+                  name="choices"
+                  placeholder="每行一个选项（2–10 个）"
+                />
+                <button className="primary">发起投票</button>
+              </form>
+            )}
+            {["提醒", "拍一拍"].includes(modal) &&
+              r &&
+              [
+                ...(can && modal === "提醒" ? [0] : []),
+                ...r.members.filter((x) => x !== me.uid),
+              ].map((x) => (
+                <button
+                  key={x}
+                  onClick={() => {
+                    if (modal === "提醒") {
+                      options({
+                        ...opts,
+                        mentions: [...new Set([...(opts.mentions || []), x])],
+                      });
+                      typed(text + "@" + (x ? label(x) : "所有人") + " ");
+                    } else sendData({ room: rid, pat: x });
+                    open("");
+                  }}
+                >
+                  {x ? label(x) : "所有人"}
+                </button>
+              ))}
+            {modal === "会话设置" && r && (
+              <>
+                <div className="actions">
+                  {toggle("pin", "置顶")}
+                  {toggle("quiet", "免打扰")}
+                  {toggle("hidden", "隐藏")}
+                  {!r.title && toggle("typing", "打字机", true)}
+                  <label>
+                    背景{" "}
+                    <input
+                      type="color"
+                      defaultValue={r.pref?.background || "#edf4f1"}
+                      onBlur={(e) => preference({ background: e.target.value })}
+                    />
+                  </label>
+                  <button onClick={() => preference({ background: "" })}>
+                    重置背景
+                  </button>
+                </div>
+                {r.title ? (
+                  <>
+                    <button
+                      className="link"
+                      onClick={() => {
+                        extra({});
+                        open("群资料");
+                      }}
+                    >
+                      群资料与管理 · {r.waiting?.length || 0} 条申请
+                    </button>
+                    <button
+                      onClick={() => {
+                        search({ files: true, show: true });
+                        open("");
+                      }}
+                    >
+                      群文件
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p>
+                      相识 {1 + Math.floor((Date.now() - r.created) / 86400000)}{" "}
+                      天 · 聊天 {r.days || 0} 天
+                    </p>
+                    <form
+                      className="line"
+                      onSubmit={form((d) => preference(d))}
+                    >
+                      <input
+                        name="category"
+                        defaultValue={r.pref?.category}
+                        placeholder="好友分组"
+                      />
+                      <button>保存分组</button>
+                    </form>
+                  </>
+                )}
+              </>
+            )}
+            {modal === "群资料" && r && (
+              <>
+                {r.avatar && <img width="64" src={r.avatar} />}
+                <p>{r.intro}</p>
+                <p>{r.announcement}</p>
+                <form
+                  className="line"
+                  onSubmit={form((d) => editGroup("alias", d))}
+                >
+                  <input
+                    name="alias"
+                    defaultValue={r.aliases?.[me.uid]}
+                    placeholder="我的群昵称"
+                  />
+                  <button>保存</button>
+                </form>
+                {can && (
+                  <>
+                    <details>
+                      <summary>编辑群资料</summary>
+                      <form
+                        onSubmit={form(async (d) => {
+                          const avatar = d.photo.size
+                            ? (await upload(d.photo)).key
+                            : "";
+                          editGroup("profile", {
+                            title: d.title,
+                            announcement: d.announcement,
+                            intro: d.intro,
+                            avatar,
+                          });
+                        })}
+                      >
+                        <input name="title" required defaultValue={r.title} />
+                        <input
+                          name="intro"
+                          defaultValue={r.intro}
+                          placeholder="群介绍"
+                        />
+                        <textarea
+                          name="announcement"
+                          defaultValue={r.announcement}
+                          placeholder="群公告"
+                        />
+                        <input name="photo" type="file" accept="image/*" />
+                        <button>保存</button>
+                      </form>
+                    </details>
+                    <div className="actions">
+                      <button onClick={() => editGroup("silent")}>
+                        {r.silent ? "解除全员禁言" : "全员禁言"}
+                      </button>
+                      <button
+                        onClick={() =>
+                          run(async () => {
+                            extra(
+                              await api("inviteLink", {
+                                room: rid,
+                                base: location.origin,
+                              }),
+                            );
+                            open("邀请链接");
+                          })
+                        }
+                      >
+                        二维码 / 邀请链接
+                      </button>
+                    </div>
+                    {tools.applicants?.map((x) => (
+                      <div key={x.uid} className="line">
+                        {x.nick} @{x.name}
+                        <button
+                          onClick={() => editGroup("approve", { uid: x.uid })}
+                        >
+                          同意
+                        </button>
+                        <button
+                          onClick={() => editGroup("reject", { uid: x.uid })}
+                        >
+                          拒绝
+                        </button>
+                      </div>
+                    ))}
+                    {r.members
+                      .filter(
+                        (x) =>
+                          x !== me.uid &&
+                          x !== r.owner &&
+                          (owner || !r.admins.includes(x)),
+                      )
+                      .map((uid) => (
+                        <div key={uid} className="line">
+                          {label(uid)}
+                          <button
+                            onClick={() =>
+                              editGroup("timed", { uid, minutes: 60 })
+                            }
+                          >
+                            禁言 1 小时
+                          </button>
+                          {owner && (
+                            <button
+                              onClick={() =>
+                                confirm("确认转让群主？") &&
+                                editGroup("transfer", { uid })
+                              }
+                            >
+                              转让群主
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    <details>
+                      <summary>操作日志</summary>
+                      {tools.log
+                        ?.slice()
+                        .reverse()
+                        .map((x, i) => (
+                          <p key={i}>
+                            {new Date(x.time).toLocaleString()} · {label(x.uid)}{" "}
+                            · {x.cmd} {x.target && label(x.target)}
+                          </p>
+                        ))}
+                    </details>
+                  </>
+                )}
+              </>
+            )}
+            {modal === "邀请链接" && (
+              <center>
+                <img width="220" src={tools.qr} />
+                <input readOnly value={tools.url} />
+                <button
+                  onClick={() => navigator.clipboard.writeText(tools.url)}
+                >
+                  复制
+                </button>
+                <button
+                  onClick={() =>
+                    run(async () =>
+                      extra(
+                        await api("inviteLink", {
+                          room: rid,
+                          base: location.origin,
+                          rotate: true,
+                        }),
+                      ),
+                    )
+                  }
+                >
+                  重置链接
+                </button>
+              </center>
+            )}
+            {modal === "个人设置" && (
+              <>
+                <div className="actions">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={me.typewriter !== false}
+                      onChange={(e) =>
+                        act(
+                          "typewriter",
+                          { enabled: e.target.checked },
+                          "",
+                          false,
+                        )
+                      }
+                    />{" "}
+                    打字机
+                  </label>
+                  <button
+                    onClick={() =>
+                      run(async () =>
+                        toast(
+                          (await Notification.requestPermission()) === "granted"
+                            ? "通知已开启"
+                            : "未获通知权限",
+                        ),
+                      )
+                    }
+                  >
+                    通知
+                  </button>
+                  <button onClick={() => more("devices", "登录设备")}>
+                    登录设备
+                  </button>
+                  <button onClick={() => open("修改密码")}>修改密码</button>
+                  <button onClick={() => more("favorites", "收藏")}>
+                    收藏
+                  </button>
+                  <button onClick={() => more("scheduled", "待发送")}>
+                    待发送
+                  </button>
+                  <button
+                    onClick={() => {
+                      reveal(!hidden);
+                      contacts(false);
+                      open("");
+                    }}
+                  >
+                    {hidden ? "恢复列表" : "显示隐藏会话"}
+                  </button>
+                </div>
+              </>
+            )}
+            {modal === "登录设备" &&
+              tools.devices?.map((x) => (
+                <div className="line" key={x.id}>
+                  <small>
+                    {x.name} · {new Date(x.time).toLocaleString()}
+                  </small>
+                  {x.current ? (
+                    "本机"
+                  ) : (
+                    <button
+                      onClick={() => act("revoke", { device: x.id }, "已退出")}
+                    >
+                      退出
+                    </button>
+                  )}
+                </div>
+              ))}
+            {modal === "修改密码" && (
+              <form
+                onSubmit={form((d) =>
+                  act("password", d, "密码已修改，其他设备已退出"),
+                )}
+              >
+                <input
+                  type="password"
+                  name="old"
+                  placeholder="当前密码"
+                  required
+                />
+                <input
+                  type="password"
+                  name="password"
+                  minLength={8}
+                  placeholder="新密码"
+                  required
+                />
+                <button className="primary">保存</button>
+              </form>
+            )}
+            {modal === "待发送" &&
+              tools.jobs?.map((j) => (
+                <div className="line" key={j._id}>
+                  {j.failed ? "发送失败" : new Date(j.due).toLocaleString()}{" "}
+                  {j.msg.text}
+                  <button
+                    onClick={() => act("cancel", { id: j._id }, "已取消")}
+                  >
+                    取消
+                  </button>
+                </div>
+              ))}
+            {modal === "收藏" &&
+              tools.rows?.map((m) => (
+                <button key={m._id} onClick={() => go(m.room)}>
+                  ★ {m.text}
+                </button>
+              ))}
             {modal === "添加好友" && (
               <>
                 <form

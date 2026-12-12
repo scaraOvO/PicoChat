@@ -39,7 +39,7 @@ async function start() {
       if (new URL(to).origin !== url.origin) ev.preventDefault();
     });
     win.webContents.session.setPermissionRequestHandler((wc, p, cb) =>
-      cb(false),
+      cb(p === "notifications" && new URL(wc.getURL()).origin === url.origin),
     );
     await win.loadURL(url.href);
   } catch (e) {
