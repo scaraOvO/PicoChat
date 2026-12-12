@@ -52,7 +52,7 @@ struct ProAccount: View {
             .sound, .alert, .badge,
           ])
           if allowed {
-            #if os(iOS)
+            #if os(iOS) && PICO_APNS
               UIApplication.shared.registerForRemoteNotifications()
             #endif
             s.error = "已允许通知"

@@ -1,0 +1,4 @@
+// Opt in from LocalSigning.xcconfig only with an APNs-enabled profile.
+PICO_PUSH_ENV = development
+CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*] = PicoChat.entitlements
+SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*] = $(inherited) PICO_APNS

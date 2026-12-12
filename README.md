@@ -96,9 +96,9 @@ iPhone 底部依次为消息、好友、我。右上角加号可搜索、添加�
 
 ## 通知与可选 APNs 配置
 
-Web 和 Windows 在客户端保持运行且授权通知后通过 WebSocket 接收通知。Mac 客户端运行时使用系统通知。iOS 离线推送需要额外配置 Apple 开发者账号。
+Web 和 Windows 在客户端保持运行且授权通知后通过 WebSocket 接收通知。Mac 客户端运行时使用系统通知。iOS 默认构建支持个人团队签名，使用本地通知，不申请 APNs 权限。仅在需要离线推送且开发团队支持 Push Notifications 时执行以下步骤。
 
-1. 在 Apple Developer 中为自己的 App ID 启用 Push Notifications，配置签名及描述文件。在 Xcode 中确认应用的 Bundle ID、Team 和推送环境。仓库的真机构建默认使用开发环境。
+1. 在 Apple Developer 中为自己的 App ID 启用 Push Notifications，配置签名及描述文件。在 Xcode 中确认应用的 Bundle ID、Team 和推送环境。在本机的 `LocalSigning.xcconfig` 末尾单独添加一行 `#include "Push.xcconfig"`，启用真机推送权限和注册代码。开发环境为默认值，分发时在该行之后设置 `PICO_PUSH_ENV = production`。移除 include 即可恢复个人团队签名。
 2. 在服务器上将 APNs 签名密钥放在仓库之外，仅允许部署管理员和容器用户读取。在本地私有的 `.env` 中填写以下变量。请勿提交密钥或环境文件。
 
 ```dotenv

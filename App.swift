@@ -43,7 +43,7 @@ final class BannerDelegate: NSObject, UNUserNotificationCenterDelegate {
         session.remember = true
         UNUserNotificationCenter.current().delegate = BannerDelegate.shared
         session.resume()
-        #if os(iOS)
+        #if os(iOS) && PICO_APNS
           if await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
             == .authorized
           {
