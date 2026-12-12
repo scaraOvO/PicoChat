@@ -1,0 +1,14 @@
+services:
+  mongo:
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.25", "--bind_ip_all"]
+    mem_limit: 430m
+  storage:
+    environment:
+      GOMEMLIMIT: 150MiB
+      GOMAXPROCS: "2"
+    mem_limit: 240m
+  app:
+    environment:
+      TRUST_PROXY: "1"
+      NODE_OPTIONS: --max-old-space-size=144
+    mem_limit: 240m

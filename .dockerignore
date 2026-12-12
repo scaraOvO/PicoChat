@@ -1,0 +1,6 @@
+*
+!web/**
+!public/index.html
+!package*.json
+!server.mjs
+!public/icon.png

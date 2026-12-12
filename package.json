@@ -1,0 +1,31 @@
+{
+  "name": "picochat",
+  "version": "1.0.0",
+  "description": "",
+  "main": "server.mjs",
+  "scripts": {
+    "test": "node test.mjs",
+    "build": "esbuild web/main.jsx --bundle --minify --outfile=public/app.js",
+    "windows": "electron-packager windows PicoChat --platform=win32 --arch=x64 --electron-version=45.7.0 --out=dist --overwrite"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "commonjs",
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "lucide-react": "^1.91.0",
+    "mongodb": "^7.10.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.0",
+    "prettier": "^3.10.2"
+  },
+  "private": true
+}

@@ -1,2 +1,109 @@
 # PicoChat
-跨平台即时通讯应用 · 实时打字预览、好友与群聊 · Web / iOS / macOS / Windows · Docker 一键部署
+
+PicoChat 是一款支持 Web、iOS、macOS 和 Windows 的即时通讯应用，适合个人或小团队用 Docker 在单台服务器上部署。
+
+- **私聊**支持逐字预览、退格同步、好友备注和隐身。草稿在发送前就会传给对方，不写入消息库。
+- **群聊**只显示正在输入的成员头像，最多叠放三个。群主和管理员可按权限管理成员。
+- **账号与记录**支持数字 UID、好友审批、头像、签名、徽章和带签名的 JSON 聊天备份。
+
+## 技术栈
+
+| 部分 | 技术 | 用途 |
+| --- | --- | --- |
+| Web | React 19、Lucide、esbuild | 响应式聊天界面和管理后台 |
+| Apple | SwiftUI、Observation、URLSession | iOS 17+ 和 macOS 14+ 原生客户端 |
+| Windows | Electron、Electron Packager | Win11 风格桌面窗口，加载服务端网页 |
+| 服务端 | Node.js 24、Express 5、ws | HTTP API、WebSocket 在线状态和实时输入 |
+| 数据库 | MongoDB 7 | 用户、好友关系、会话和聊天记录 |
+| 对象存储 | [SeaweedFS](https://github.com/seaweedfs/seaweedfs)、AWS SDK for JavaScript | 通过 S3 接口保存头像 |
+| 部署 | Docker Compose、Caddy 或 Nginx + Certbot | 容器编排、HTTPS 和 WebSocket 代理 |
+
+## 部署教程
+
+### 1. 本机启动
+
+准备 Git、Docker、支持 `up --wait` 的 Docker Compose 和 OpenSSL。以下命令适用于 Linux、macOS 或 WSL。仅部署服务端和网页时无需在宿主机安装 Node.js。
+
+```sh
+git clone https://github.com/scaraOvO/PicoChat.git
+cd PicoChat
+./deploy.sh
+docker compose ps
+curl -fsS http://127.0.0.1:8787/health
+```
+
+看到 `ok` 后访问 [本地网页版](http://localhost:8787)。首次启动会生成仅当前用户可读写的 `.env`，后续部署沿用已有配置。
+
+| 配置 | 用途 |
+| --- | --- |
+| `SECRET` | 自动生成，用于对象存储认证和聊天备份验签，请妥善备份 |
+| `ADMIN_CODE` | 自动生成，持有者可注册管理员账号，请勿公开 |
+| `PORT` | 默认 8787，例如 `PORT=8788 ./deploy.sh` |
+| `BIND` | 默认 127.0.0.1，仅监听本机 |
+| `DOMAIN` | 执行部署脚本时通过环境变量传入，启用 Caddy |
+
+普通账号直接注册。管理员在注册页展开「管理员」，填写本机 `.env` 中的 `ADMIN_CODE`。管理后台可查看统计、授予徽章及停用或恢复普通账号。
+
+### 2. 域名和 HTTPS
+
+选择一种代理方式即可。以下命令均在仓库根目录执行。
+
+**使用 Caddy 自动申请证书**。把域名的 DNS 记录指向服务器，确保 80 和 443 端口对外开放且未被其他服务占用。将示例域名替换为你的域名。
+
+```sh
+export DOMAIN=chat.example.com
+./deploy.sh
+curl -fsS "https://$DOMAIN/health"
+docker compose -f compose.yaml -f compose.https.yaml ps
+```
+
+**复用已有 Nginx**。先配置域名和证书，参照 [站点模板](ops/pico.nginx) 替换域名及证书路径。让 Nginx 转发到本机 8787 端口，保留 WebSocket 升级头并覆盖客户端传来的 `X-Forwarded-For`。以下配置启用一层可信反向代理，并对容器设置内存上限。
+
+```sh
+COMPOSE_FILE=compose.yaml:compose.production.yaml ./deploy.sh
+# 安装站点配置后，在服务器执行
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+### 3. 更新、排障与备份
+
+- 更新时执行 `git pull --ff-only`，再用与首次部署相同的环境变量和命令运行脚本。
+- 本机部署可用 `docker compose logs --tail=100 app mongo storage` 查看日志。使用额外 Compose 文件时，管理命令也要传入相同的文件组合。
+- 页面可打开但实时状态异常时，检查代理是否允许 `/live` 的 WebSocket 升级。数据库和对象存储仅在内部网络提供服务。
+- `docker compose down` 默认保留数据卷。完整迁移时请一致性备份 `db`、`objects` 和 `.env`。Caddy 模式还需备份 `certificates` 和 `caddyconfig`。不要将密钥或聊天记录提交到 Git。
+
+## 客户端
+
+| 平台 | 构建与连接 |
+| --- | --- |
+| Web | 部署时自动构建，直接打开服务地址 |
+| iOS / macOS | 在 Xcode 打开 `PicoChat.xcodeproj`，选择模拟器或 My Mac。真机需选择 Team 并配置唯一的 Bundle Identifier。可在本地 `LocalSigning.xcconfig` 中设置 `DEVELOPMENT_TEAM` |
+| Windows 11 x64 | 安装 Node.js 24+ 后运行 `npm ci` 和 `npm run windows`。在 `dist/PicoChat-win32-x64` 下新建 `server.txt`，写入 HTTPS 根地址，再运行 `PicoChat.exe`。未配置时默认连接本机 8787 |
+
+**自托管注意事项**：Apple 客户端默认连接 `https://pico.xym.one`。请在登录页点齿轮，先改为自己的服务地址，再登录或注册。iPhone 模拟器可用 Mac 的 `http://localhost:8787`，真机请使用 HTTPS 域名。原生端重启后需重新登录。
+
+iPhone 底部依次为消息、好友、我。右上角加号可搜索、添加好友、创建群聊，管理员还能进入管理后台。在「我 → 设置 → 打字机」可关闭私聊草稿收发。Mac 在个人设置中打开「设置」。开关按设备、服务器和账号保存，不影响群聊输入状态，也不会同步到 Web 或 Windows。
+
+## 规则与限制
+
+- UID 从 100001 起由数据库原子分配。用户名不区分大小写，限 1–24 位英文字母与数字。昵称允许汉字、英文字母和数字。密码 8–128 位。头像为 JPEG/PNG，最大 2 MiB。邮箱只验证格式及唯一性，未接入验证邮件。
+- 好友申请需接收方同意。删除好友后双方列表同步移除。备注只自己可见。在线状态跟随连接，隐身对外显示离线。隐身时主动输入仍会发送输入事件。
+- 私聊在发送前就会同步草稿，退格和清空也会同步。切换会话或超时清除预览，草稿不写入消息库。群聊仅转发是否输入，最多显示三个头像。群聊最多 200 人。群主可以任免管理员、管理成员和解散。管理员可以邀请自己的好友，禁言、解禁和移出普通成员。群主不能直接退出，其他成员可以退出。新成员可以看群历史。
+- 个人设置导出当前会话的明文 JSON，包含签名。用同一部署、同一账号导入，按消息 ID 去重，可恢复个人清空的消息，不能恢复已解散群或已删除的好友关系。导入请求上限 12 MiB。清空只影响自己。删除好友不会物理销毁记录，重新加好友后可见此前未清空的记录。保护好明文备份。
+- 当前为文字聊天，没有端到端加密、后台推送或多实例同步。消息历史按会话全量读取。服务端按单实例串行处理状态操作，大群和大规模并发上线前需做分页、容量及安全测试。
+
+## 开发和测试
+
+本地使用 Node.js 24+，先执行 `npm ci`。前端用 `npm run build`，Windows 用 `npm run windows`，Apple 双平台用 `./build-apple.sh`。Apple 构建脚本只编译 Mac 和模拟器，未做分发签名。输出在 dist/apple/Build/Products 下。首次运行部署脚本后，可在独立测试环境执行以下命令。浏览器测试需要 Chrome，Swift 测试需要 macOS 和 Xcode。
+
+```sh
+PORT=18787 docker compose -p picoqa up -d --build --wait
+npm test
+node ui-test.mjs
+node tests/chat.mjs
+swiftc Session.swift tests/Native.swift -o /tmp/pico-native-test
+/tmp/pico-native-test
+docker compose -p picoqa down
+```
+
+测试使用独立卷并创建临时账号。服务端测试覆盖好友审批、私聊输入、群输入隔离、角色越权、禁言、移出、退出、解散、头像、隐身、聊天恢复及封号。浏览器测试模拟网页和 Windows 样式的两个会话。Swift 测试用实际 Session 客户端连接服务。

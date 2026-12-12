@@ -1,0 +1,33 @@
+services:
+  mongo:
+    image: mongo:7.0
+    restart: unless-stopped
+    volumes: [db:/data/db]
+    networks: [private]
+  storage:
+    image: chrislusf/seaweedfs:4.57
+    restart: unless-stopped
+    command: mini -dir=/data
+    environment:
+      AWS_ACCESS_KEY_ID: picochat
+      AWS_SECRET_ACCESS_KEY: ${SECRET:?run ./deploy.sh}
+      S3_BUCKET: picochat
+    volumes: [objects:/data]
+    networks: [private]
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on: [mongo, storage]
+    environment:
+      SECRET: ${SECRET}
+      ADMIN_CODE: ${ADMIN_CODE:?missing}
+      MONGO: mongodb://mongo:27017
+      ENDPOINT: http://storage:8333
+    ports: ["${BIND:-127.0.0.1}:${PORT:-8787}:8787"]
+    networks: [private, default]
+networks:
+  private:
+    internal: true
+volumes:
+  db:
+  objects:

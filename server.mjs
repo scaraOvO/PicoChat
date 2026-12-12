@@ -1,0 +1,612 @@
+import express from "express";
+import { rateLimit } from "express-rate-limit";
+import { MongoClient } from "mongodb";
+import { WebSocketServer } from "ws";
+import {
+  randomBytes,
+  createHash,
+  createHmac,
+  scrypt,
+  timingSafeEqual,
+} from "node:crypto";
+import { promisify } from "node:util";
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  HeadBucketCommand,
+} from "@aws-sdk/client-s3";
+const { SECRET, ADMIN_CODE, MONGO, ENDPOINT } = process.env;
+if (!SECRET || !ADMIN_CODE) throw Error("Missing configuration");
+const Bucket = "picochat",
+  store = new S3Client({
+    region: "us-east-1",
+    endpoint: ENDPOINT,
+    forcePathStyle: true,
+    credentials: { accessKeyId: "picochat", secretAccessKey: SECRET },
+  });
+const db = (await new MongoClient(MONGO).connect()).db("picochat");
+const [users, rooms, messages, sessions, requests] = [
+  "users",
+  "rooms",
+  "messages",
+  "sessions",
+  "requests",
+].map((n) => db.collection(n));
+for (const field of ["name", "email"])
+  await users.createIndex({ [field]: 1 }, { unique: true });
+await sessions.createIndex({ expires: 1 }, { expireAfterSeconds: 0 });
+await rooms.createIndex({ members: 1 });
+await messages.createIndex({ room: 1, time: 1 });
+const app = express(),
+  id = () => randomBytes(24).toString("hex"),
+  digest = (t) => createHash("sha256").update(t).digest("hex");
+const check = (ok, msg = "没有操作权限", status = 403) => {
+  if (!ok) throw Object.assign(Error(msg), { status });
+};
+function str(v, max = 40, min = 1) {
+  check(
+    typeof v === "string" && v.trim().length >= min && v.length <= max,
+    "请检查输入长度（最多 " + max + " 个字符）",
+    400,
+  );
+  return v.trim();
+}
+function nick(v) {
+  check(
+    /^[\p{Script=Han}A-Za-z0-9]+$/u.test(str(v, 24)),
+    "昵称只支持中文、字母和数字",
+    400,
+  );
+  return v.trim();
+}
+const hash = (p, s) => promisify(scrypt)(p, s, 64);
+const sockets = new Set();
+function push(data, ids, skip) {
+  const payload = JSON.stringify(data);
+  for (const s of sockets)
+    if (s.readyState === 1 && s.uid !== skip && ids.includes(s.uid))
+      s.send(payload);
+}
+const refresh = (ids) => push({ type: "refresh" }, ids);
+async function presence(uid) {
+  const list = await rooms.find({ members: uid }).toArray();
+  refresh(list.flatMap((r) => r.members));
+}
+function profile(u) {
+  const { _id: uid, name, nick, avatar, badge, bio } = u;
+  return {
+    uid,
+    name,
+    nick,
+    avatar,
+    badge,
+    bio,
+    status:
+      !u.banned && !u.invisible && [...sockets].some((s) => s.uid === uid)
+        ? "在线"
+        : "离线",
+  };
+}
+async function auth(token) {
+  const session = await sessions.findOne({
+    _id: digest(token),
+    expires: { $gt: new Date() },
+  });
+  const user =
+    session &&
+    (await users.findOne({ _id: session.uid, banned: { $ne: true } }));
+  check(user, "登录已过期或账号已停用", 401);
+  return user;
+}
+if (process.env.TRUST_PROXY === "1") app.set("trust proxy", 1);
+app.use((req, res, next) => {
+  res.set({
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy":
+      "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'",
+    "Cache-Control": "no-store",
+  });
+  next();
+});
+app.use(express.static("public"));
+app.get("/health", async (req, res) => {
+  await db.command({ ping: 1 });
+  await store.send(new HeadBucketCommand({ Bucket }));
+  res.send("ok");
+});
+app.get("/avatar/:key", async (req, res) => {
+  const Key = str(req.params.key, 60);
+  check(/^[a-f0-9]{48}$/.test(Key));
+  const data = await store.send(new GetObjectCommand({ Bucket, Key }));
+  res
+    .type(data.ContentType)
+    .set("Cache-Control", "public,max-age=86400,immutable");
+  data.Body.pipe(res);
+});
+app.use("/api", express.json({ limit: "12mb" }));
+app.post(
+  ["/api/register", "/api/login"],
+  rateLimit({ windowMs: 60000, limit: 40, message: { error: "请稍后再试" } }),
+  async (req, res) => {
+    let b = req.body,
+      name = str(b.name, 24).toLowerCase(),
+      p = b.password;
+    check(
+      /^[a-z0-9]+$/.test(name) &&
+        typeof p === "string" &&
+        p.length >= 8 &&
+        p.length <= 128,
+      "用户名仅限字母数字，密码需 8–128 位",
+      400,
+    );
+    let u;
+    if (req.path.endsWith("register")) {
+      const email = str(b.email, 160).toLowerCase(),
+        salt = id(),
+        admin = b.code === ADMIN_CODE;
+      check(!b.code || admin, "管理员注册码有误");
+      check(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), "邮箱格式有误", 400);
+      const seq = await db
+        .collection("counter")
+        .findOneAndUpdate(
+          { _id: "uid" },
+          { $inc: { n: 1 } },
+          { upsert: true, returnDocument: "after" },
+        );
+      u = {
+        _id: 100000 + seq.n,
+        name,
+        email,
+        nick: nick(b.nick),
+        admin,
+        salt,
+        password: await hash(p, salt),
+        badge: admin ? "站长" : "",
+        bio: "",
+        avatar: "",
+        notes: {},
+        invisible: false,
+      };
+      await users.insertOne(u);
+    } else {
+      u = await users.findOne({ name });
+      const key = await hash(p, u?.salt || id());
+      check(
+        u && !u.banned && timingSafeEqual(key, u.password.buffer),
+        "账号或密码错误，或账号已停用",
+      );
+    }
+    const token = id();
+    await sessions.insertOne({
+      _id: digest(token),
+      uid: u._id,
+      expires: new Date(Date.now() + 30 * 86400000),
+    });
+    res.json({ token });
+  },
+);
+const pair = (a, b) => [a, b].sort((x, y) => x - y).join("-");
+// Swift and JS encoders can emit keys in different orders.
+const sign = (data) =>
+  createHmac("sha256", SECRET)
+    .update(
+      JSON.stringify(data, (_, v) =>
+        v && typeof v === "object" && !Array.isArray(v)
+          ? Object.fromEntries(
+              Object.entries(v).sort(([a], [b]) =>
+                a < b ? -1 : a > b ? 1 : 0,
+              ),
+            )
+          : v,
+      ),
+    )
+    .digest("hex");
+async function action(op, b, u, token) {
+  const uid = u._id,
+    t = b.uid,
+    rid = b.room;
+  const target = async () => {
+    check(Number.isSafeInteger(t) && uid !== t);
+    const v = await users.findOne({ _id: t });
+    check(v, "找不到用户");
+    return v;
+  };
+  const room = async () => {
+    check(typeof rid === "string");
+    const r = await rooms.findOne({ _id: rid, members: uid });
+    check(r, "已不在此会话中");
+    return r;
+  };
+  switch (op) {
+    case "logout":
+      await sessions.deleteOne({ _id: digest(token) });
+      for (const s of sockets) if (s.token === token) s.close(4001);
+      return;
+    case "state": {
+      const list = await rooms.find({ members: uid }).toArray(),
+        pending = await requests.find({ to: uid }).toArray();
+      const ids = [
+        uid,
+        ...list.flatMap((r) => r.members),
+        ...pending.map((r) => r.from),
+      ];
+      const people = (await users.find({ _id: { $in: ids } }).toArray()).map(
+        profile,
+      );
+      const chats = await Promise.all(
+        list.map(async (r) => {
+          const last = await messages
+            .find({ room: r._id, hidden: { $ne: uid } })
+            .sort({ time: -1 })
+            .limit(1)
+            .next();
+          return {
+            ...r,
+            room: r._id,
+            last: last?.text || "",
+            time: last?.time || r.created,
+          };
+        }),
+      );
+      return {
+        me: {
+          ...profile(u),
+          email: u.email,
+          admin: u.admin,
+          invisible: u.invisible,
+          notes: u.notes,
+        },
+        people,
+        requests: pending.map((r) => r.from),
+        rooms: chats.sort((a, b) => b.time - a.time),
+      };
+    }
+    case "find": {
+      let q = str(b.q, 24).toLowerCase();
+      const v =
+        (await users.findOne({ _id: Number(q), banned: { $ne: true } })) ||
+        (await users.findOne({ name: q, banned: { $ne: true } }));
+      check(v && v._id !== uid, "未找到其他用户", 404);
+      return { ...profile(v), status: "" };
+    }
+    case "request":
+      await target();
+      check(!(await rooms.findOne({ _id: pair(uid, t) })), "已经是好友");
+      check(!(await requests.findOne({ _id: pair(uid, t) })), "已有待处理申请");
+      await requests.insertOne({ _id: pair(uid, t), from: uid, to: t });
+      refresh([t]);
+      return;
+    case "respond": {
+      await target();
+      const _id = pair(uid, t);
+      check(await requests.findOne({ _id, to: uid }));
+      if (b.accept === true)
+        await rooms.updateOne(
+          { _id },
+          {
+            $setOnInsert: {
+              members: [uid, t],
+              admins: [],
+              muted: [],
+              created: Date.now(),
+            },
+          },
+          { upsert: true },
+        );
+      await requests.deleteOne({ _id });
+      refresh([t, uid]);
+      return;
+    }
+    case "profile": {
+      const set = {
+        nick: nick(b.nick),
+        bio: str(b.bio ?? "", 120, 0),
+        invisible: b.invisible === true,
+      };
+      if (b.avatar) {
+        const buf = Buffer.from(str(b.avatar, 3000000), "base64");
+        const png = buf.subarray(0, 8).toString("hex") === "89504e470d0a1a0a";
+        check(
+          buf.length <= 2097152 &&
+            (png || buf.subarray(0, 3).toString("hex") === "ffd8ff"),
+          "请使用 2 MB 以内的 PNG 或 JPEG 头像",
+        );
+        const Key = id();
+        await store.send(
+          new PutObjectCommand({
+            Bucket,
+            Key,
+            Body: buf,
+            ContentType: png ? "image/png" : "image/jpeg",
+          }),
+        );
+        set.avatar = "/avatar/" + Key;
+      }
+      await users.updateOne({ _id: uid }, { $set: set });
+      await presence(uid);
+      refresh([uid]);
+      return;
+    }
+    case "group": {
+      check(
+        Array.isArray(b.members) &&
+          b.members.length <= 199 &&
+          b.members.every(Number.isSafeInteger),
+      );
+      const members = [...new Set(b.members)];
+      check(
+        members.length &&
+          (await rooms.countDocuments({
+            _id: { $in: members.map((x) => pair(uid, x)) },
+          })) === members.length,
+        "只能邀请好友",
+      );
+      members.unshift(uid);
+      const _id = id();
+      await rooms.insertOne({
+        _id,
+        title: str(b.title),
+        owner: uid,
+        members,
+        admins: [],
+        muted: [],
+        created: Date.now(),
+      });
+      refresh(members);
+      return { room: _id };
+    }
+    case "manage": {
+      const r = await room(),
+        owner = r.owner === uid,
+        admin = r.admins.includes(uid);
+      let changes;
+      if (!r.owner) {
+        const x = r.members.find((x) => x !== uid);
+        if (b.cmd === "note") {
+          await users.updateOne(
+            { _id: uid },
+            { $set: { ["notes." + x]: str(b.note, 32, 0) } },
+          );
+          refresh([uid]);
+          return;
+        }
+        check(b.cmd === "delete");
+      } else if (b.cmd === "delete") check(owner);
+      else if (b.cmd === "leave") {
+        check(!owner, "群主请先解散群聊");
+        changes = { $pull: { members: uid, admins: uid, muted: uid } };
+      } else if (b.cmd === "invite") {
+        await target();
+        check(
+          (owner || admin) &&
+            !r.members.includes(t) &&
+            (await rooms.findOne({ _id: pair(uid, t) })),
+        );
+        changes = { $addToSet: { members: t } };
+      } else {
+        check(
+          t !== uid &&
+            r.members.includes(t) &&
+            t !== r.owner &&
+            (owner || (admin && !r.admins.includes(t))),
+        );
+        if (b.cmd === "admin") {
+          check(owner);
+          changes = {
+            [r.admins.includes(t) ? "$pull" : "$addToSet"]: { admins: t },
+            ...(!r.admins.includes(t) ? { $pull: { muted: t } } : {}),
+          };
+        } else if (b.cmd === "mute")
+          changes = {
+            [r.muted.includes(t) ? "$pull" : "$addToSet"]: { muted: t },
+          };
+        else {
+          check(b.cmd === "kick");
+          changes = { $pull: { members: t, muted: t, admins: t } };
+        }
+      }
+      if (changes) await rooms.updateOne({ _id: rid }, changes);
+      else await rooms.deleteOne({ _id: rid });
+      refresh(r.members.concat(Number.isSafeInteger(t) ? [t] : []));
+      return;
+    }
+    case "send": {
+      const r = await room();
+      check(!r.muted.includes(uid), "你已被禁言");
+      await messages.insertOne({
+        _id: id(),
+        room: rid,
+        from: uid,
+        text: str(b.text, 4000),
+        time: Date.now(),
+      });
+      push({ type: "typing", room: rid, uid, text: "" }, r.members, uid);
+      refresh(r.members);
+      return;
+    }
+    case "history": {
+      await room();
+      const rows = await messages
+        .find(
+          { room: rid, hidden: { $ne: uid } },
+          { projection: { hidden: 0 } },
+        )
+        .sort({ time: 1 })
+        .toArray();
+      return { rows };
+    }
+    case "export": {
+      const ids = (await rooms.find({ members: uid }).toArray()).map(
+        (r) => r._id,
+      );
+      const rows = await messages
+        .find(
+          { room: { $in: ids }, hidden: { $ne: uid } },
+          { projection: { hidden: 0 } },
+        )
+        .toArray();
+      const data = { uid, rows };
+      return { data, signature: sign(data) };
+    }
+    case "clear":
+      await room();
+      await messages.updateMany({ room: rid }, { $addToSet: { hidden: uid } });
+      refresh([uid]);
+      return;
+    case "import": {
+      check(
+        b.data?.uid === uid && b.signature === sign(b.data),
+        "备份不属于当前账号或签名无效",
+      );
+      const ids = (await rooms.find({ members: uid }).toArray()).map(
+        (r) => r._id,
+      );
+      let count = 0;
+      for (const m of b.data.rows)
+        if (ids.includes(m.room)) {
+          const result = await messages.updateOne(
+            { _id: m._id },
+            { $setOnInsert: m, $pull: { hidden: uid } },
+            { upsert: true },
+          );
+          count += result.modifiedCount + result.upsertedCount;
+        }
+      refresh([uid]);
+      return { count };
+    }
+    case "admin": {
+      check(u.admin);
+      if (b.cmd) {
+        const v = await target();
+        check(!v.admin);
+        if (b.cmd === "ban") {
+          await users.updateOne({ _id: t }, { $set: { banned: !v.banned } });
+          if (!v.banned) {
+            await sessions.deleteMany({ uid: t });
+            for (const s of sockets) if (s.uid === t) s.close(4001);
+          }
+        } else {
+          check(b.cmd === "badge");
+          await users.updateOne(
+            { _id: t },
+            { $set: { badge: str(b.badge, 12, 0) } },
+          );
+        }
+        await presence(t);
+        refresh([t]);
+      }
+      return {
+        people: (await users.find().toArray()).map((v) => ({
+          ...profile(v),
+          admin: v.admin,
+          banned: !!v.banned,
+        })),
+        groups: await rooms.countDocuments({ owner: { $exists: true } }),
+        messages: await messages.countDocuments(),
+      };
+    }
+    default:
+      check(false, "无效操作", 404);
+  }
+}
+// Serialize authorization and mutations on the single app instance.
+let queue = Promise.resolve();
+function ordered(fn) {
+  const job = queue.then(fn);
+  queue = job.catch(() => {});
+  return job;
+}
+app.post("/api/:op", async (req, res) => {
+  const token = req.get("Authorization")?.replace(/^Bearer /, "") || "";
+  const result = await ordered(async () =>
+    action(req.params.op, req.body, await auth(token), token),
+  );
+  res.json(result ?? { ok: true });
+});
+app.use((e, req, res, next) => {
+  if (!e.status && e.code !== 11000) console.error(e.message);
+  res.status(e.code === 11000 ? 409 : e.status || 500).json({
+    error:
+      e.code === 11000
+        ? "用户名或邮箱已注册"
+        : e.status === 413
+          ? "文件太大"
+          : e.status
+            ? e.message
+            : "服务暂时不可用",
+  });
+});
+const wss = new WebSocketServer({
+  server: app.listen(8787, "0.0.0.0"),
+  path: "/live",
+  maxPayload: 24000,
+});
+wss.on("connection", (s) => {
+  s.alive = true;
+  const deadline = setTimeout(() => {
+    if (!s.uid) s.terminate();
+  }, 10000);
+  s.once("close", () => clearTimeout(deadline));
+  s.on("pong", () => (s.alive = true));
+  s.on("error", () => s.terminate());
+  let pending = 0;
+  s.on("message", (raw) => {
+    if (++pending > 100) return s.terminate();
+    ordered(async () => {
+      if (s.readyState !== 1) return;
+      const b = JSON.parse(raw);
+      if (!s.uid) {
+        if (typeof b.token !== "string") return s.close(4001);
+        const u = await auth(b.token);
+        if (s.readyState !== 1) return;
+        s.uid = u._id;
+        s.token = b.token;
+        sockets.add(s);
+        await presence(s.uid);
+        refresh([s.uid]);
+        return;
+      }
+      if (
+        typeof b.room !== "string" ||
+        typeof b.text !== "string" ||
+        b.text.length > 4000
+      )
+        return;
+      const r = await rooms.findOne({ _id: b.room, members: s.uid });
+      if (!r || r.muted.includes(s.uid)) return;
+      push(
+        {
+          type: "typing",
+          room: r._id,
+          uid: s.uid,
+          text: r.owner ? (b.text ? "…" : "") : b.text,
+        },
+        r.members,
+        s.uid,
+      );
+    })
+      .catch(() => s.close(4001))
+      .finally(() => pending--);
+  });
+  s.on("close", () => {
+    sockets.delete(s);
+    if (s.uid) presence(s.uid).catch(console.error);
+  });
+});
+setInterval(async () => {
+  for (const s of wss.clients) {
+    if (!s.alive) {
+      s.terminate();
+      continue;
+    }
+    s.alive = false;
+    s.ping();
+    if (!s.uid) continue;
+    try {
+      await auth(s.token);
+    } catch {
+      s.close(4001);
+    }
+  }
+}, 30000);
