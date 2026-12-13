@@ -31,53 +31,59 @@ final class BannerDelegate: NSObject, UNUserNotificationCenterDelegate {
 @main struct PicoChatApp: App {
   @State private var session = Session()
   @Environment(\.scenePhase) var phase
+  @Environment(\.colorScheme) private var scheme
   #if os(iOS)
     @UIApplicationDelegateAdaptor(PicoDelegate.self) var delegate
   #endif
   var body: some Scene {
     WindowGroup {
-      Root().environment(session).tint(Color(red: 0.03, green: 0.5, blue: 0.44)).textFieldStyle(
-        PicoField()
-      )
-      .task {
-        session.remember = true
-        UNUserNotificationCenter.current().delegate = BannerDelegate.shared
-        session.resume()
-        #if os(iOS) && PICO_APNS
-          if await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-            == .authorized
-          {
-            UIApplication.shared.registerForRemoteNotifications()
-          }
-        #endif
-      }
-      .onChange(of: phase) { _, value in
-        session.foreground = value == .active
-        if value == .active && !session.token.isEmpty {
-          session.run {
-            try await session.refresh()
-            if !session.connected { session.listen() }
-          }
+      Root().environment(session).tint(
+        scheme == .dark
+          ? Color(red: 0.21, green: 0.78, blue: 0.69) : Color(red: 0.03, green: 0.5, blue: 0.44)
+      ).textFieldStyle(.roundedBorder)
+        .task {
+          session.remember = true
+          UNUserNotificationCenter.current().delegate = BannerDelegate.shared
+          session.resume()
+          #if os(iOS) && PICO_APNS
+            if await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+              == .authorized
+            {
+              UIApplication.shared.registerForRemoteNotifications()
+            }
+          #endif
         }
-      }
-      .onReceive(NotificationCenter.default.publisher(for: .init("PicoDevice"))) { v in
-        if let token = v.object as? String {
-          session.pushToken = token
-          if session.snapshot != nil {
+        .onChange(of: phase) { _, value in
+          session.foreground = value == .active
+          if value == .active && !session.token.isEmpty {
             session.run {
-              let res = try await session.json("apns", ["device": token])
-              if res["ready"] as? Bool != true { session.error = "服务器尚未配置 APNs" }
+              try await session.refresh()
+              if !session.connected { session.listen() }
             }
           }
         }
-      }
-      .onReceive(NotificationCenter.default.publisher(for: .init("PicoPushError"))) { _ in
-        session.error = "推送注册失败，请检查签名与推送权限"
-      }
-      #if os(macOS)
-        .frame(minWidth: 780, minHeight: 560)
-      #endif
+        .onReceive(NotificationCenter.default.publisher(for: .init("PicoDevice"))) { v in
+          if let token = v.object as? String {
+            session.pushToken = token
+            if session.snapshot != nil {
+              session.run {
+                let res = try await session.json("apns", ["device": token])
+                if res["ready"] as? Bool != true { session.error = "服务器尚未配置 APNs" }
+              }
+            }
+          }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .init("PicoPushError"))) { _ in
+          session.error = "推送注册失败，请检查签名与推送权限"
+        }
+        #if os(macOS)
+          .frame(minWidth: 780, minHeight: 560)
+        #endif
     }
+    #if os(macOS)
+      .defaultSize(width: 1020, height: 680)
+      .windowToolbarStyle(.unified(showsTitle: false))
+    #endif
   }
 }
 struct Icon: View {
@@ -134,18 +140,23 @@ struct Root: View {
   @State private var modal = ""
   @State private var search = ""
   @State private var tab = 0
+  @State private var columns = NavigationSplitViewVisibility.all
   @State private var looking = false
   @State private var category = ""
   @State private var hidden = false
   private var pending: Int { s.snapshot?.requests.count ?? 0 }
   private var plusMenu: some View {
     Menu {
-      Button(hidden ? "返回消息" : "隐藏会话", systemImage: "eye.slash") { hidden.toggle() }
-      Button("用链接入群", systemImage: "link") { modal = "加入群聊" }
-      Button("搜索", systemImage: "magnifyingglass") {
-        looking.toggle()
-        search = ""
+      if tab == 0 {
+        Button(hidden ? "返回消息" : "隐藏会话", systemImage: "eye.slash") { hidden.toggle() }
       }
+      #if os(iOS)
+        Button("搜索", systemImage: "magnifyingglass") {
+          looking.toggle()
+          search = ""
+        }
+      #endif
+      Button("用链接入群", systemImage: "link") { modal = "加入群聊" }
       Button("添加好友", systemImage: "person.badge.plus") { modal = "添加好友" }
       Button("创建群聊", systemImage: "person.3") { modal = "创建群聊" }
       if s.me.admin == true {
@@ -155,6 +166,9 @@ struct Root: View {
       Image(systemName: "plus").font(.title3).frame(width: 28, height: 28)
     }
     .accessibilityLabel("更多操作")
+    #if os(macOS)
+      .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("更多操作")
+    #endif
   }
   private func roomList(_ friends: Bool) -> some View {
     let filtered = s.rooms.filter { r in
@@ -211,48 +225,64 @@ struct Root: View {
               Avatar(p: s.peer(r))
             }
             VStack(alignment: .leading, spacing: 5) {
-              Text(s.title(r)).font(.headline).lineLimit(1)
-              Text(
-                friends
-                  ? s.peer(r).status
-                  : (r.last.isEmpty ? (r.title == nil ? s.peer(r).status : "群聊") : r.last)
-              )
-              .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer()
-            if r.pref?.pin == true { Image(systemName: "pin.fill").font(.caption) }
-            if r.pref?.quiet == true { Image(systemName: "bell.slash").font(.caption) }
-            if !friends {
-              if let n = r.unread, n > 0 {
-                Text(String(n)).font(.caption.bold()).foregroundStyle(.white).padding(6).background(
-                  r.pref?.quiet == true ? Color.gray : Color.red, in: Capsule())
+              HStack(spacing: 5) {
+                Text(s.title(r)).font(.headline).lineLimit(1)
+                Spacer(minLength: 0)
+                if !friends && r.time > 0 {
+                  let date = Date(timeIntervalSince1970: r.time / 1000)
+                  Text(
+                    Calendar.current.isDateInToday(date)
+                      ? date.formatted(date: .omitted, time: .shortened)
+                      : date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
+                  )
+                  .font(.caption).foregroundStyle(.secondary).fixedSize()
+                }
               }
-              Text(Date(timeIntervalSince1970: r.time / 1000), style: .time).font(.caption2)
-                .foregroundStyle(.secondary)
+              HStack(spacing: 5) {
+                Text(
+                  friends || r.last.isEmpty ? (r.owner == nil ? s.peer(r).status : "群聊") : r.last
+                )
+                .font(.subheadline).lineLimit(1)
+                Spacer(minLength: 0)
+                if r.pref?.pin == true { Image(systemName: "pin.fill").font(.caption) }
+                if r.pref?.quiet == true { Image(systemName: "bell.slash").font(.caption) }
+                if !friends, let n = r.unread, n > 0 {
+                  Text(n > 99 ? "99+" : String(n)).font(.caption.bold())
+                    .foregroundStyle(.white).padding(.horizontal, 5).frame(
+                      minWidth: 18, minHeight: 18
+                    )
+                    .background(r.pref?.quiet == true ? Color.gray : Color.red, in: Capsule())
+                    .fixedSize().accessibilityLabel("未读 \(n) 条")
+                }
+              }.foregroundStyle(.secondary)
             }
           }.padding(.vertical, 5)
         }
       }
     }
     .overlay {
-      if items.isEmpty && !looking && (!friends || pending == 0) {
+      if items.isEmpty && !search.isEmpty {
+        ContentUnavailableView("无匹配结果", systemImage: "magnifyingglass")
+      } else if items.isEmpty && !looking && (!friends || pending == 0) {
         Icon("person.badge.plus", "添加好友") { modal = "添加好友" }.font(.largeTitle)
       }
     }
-    .navigationTitle(friends ? "好友" : (hidden ? "隐藏会话" : "PicoChat"))
-    .toolbar {
-      ToolbarItem(placement: .primaryAction) { plusMenu }
-      #if os(macOS)
-        ToolbarItem { Icon("person.crop.circle", "我") { modal = "个人设置" } }
-      #endif
-    }
+    #if os(iOS)
+      .navigationTitle(friends ? "好友" : (hidden ? "隐藏会话" : "PicoChat"))
+      .toolbar {
+        ToolbarItem(placement: .primaryAction) { plusMenu }
+      }
+    #endif
   }
   @ViewBuilder private var detail: some View {
     if let r = s.room {
-      Chat(r: r, settings: { modal = "会话设置" }).id(r.id)
+      Chat(r: r, settings: { modal = "会话设置" }, columns: $columns).id(r.id)
     } else {
-      Image(systemName: "bubble.left.and.bubble.right.fill").font(.system(size: 64))
-        .foregroundStyle(.teal.opacity(0.25))
+      VStack(spacing: 12) {
+        Image(systemName: "bubble.left.and.bubble.right.fill").font(.system(size: 48))
+          .foregroundStyle(.teal.opacity(0.5))
+        Text("PicoChat").font(.title2.bold()).foregroundStyle(.secondary)
+      }
     }
   }
   #if os(iOS)
@@ -293,6 +323,36 @@ struct Root: View {
       }
     }
   #endif
+  #if os(macOS)
+    private func desktopTab(_ index: Int, _ symbol: String, _ title: String, _ count: Int)
+      -> some View
+    {
+      Button {
+        if index == 2 {
+          modal = "个人设置"
+        } else {
+          tab = index
+          search = ""
+          category = ""
+        }
+      } label: {
+        Image(systemName: symbol).font(.system(size: 17, weight: .medium))
+          .foregroundStyle(tab == index ? Color.teal : .secondary)
+          .frame(width: 56, height: 34)
+          .background(tab == index ? Color.teal.opacity(0.14) : .clear, in: Capsule())
+          .overlay(alignment: .topTrailing) {
+            if count > 0 {
+              Text(count > 99 ? "99+" : String(count)).font(.caption2.bold())
+                .foregroundStyle(.white).padding(.horizontal, 4).frame(minWidth: 15, minHeight: 15)
+                .background(.red, in: Capsule())
+            }
+          }.contentShape(Capsule())
+      }.buttonStyle(.plain).help(title).accessibilityLabel(title)
+        .accessibilityValue(count > 0 ? "\(count)" : "")
+        .accessibilityAddTraits(tab == index ? .isSelected : [])
+        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+    }
+  #endif
   @ViewBuilder private var home: some View {
     #if os(iOS)
       TabView(selection: $tab) {
@@ -309,11 +369,35 @@ struct Root: View {
         search = ""
       }
     #else
-      NavigationSplitView {
-        roomList(false)
+      NavigationSplitView(columnVisibility: $columns) {
+        VStack(spacing: 0) {
+          HStack {
+            Text(tab == 1 ? "好友" : hidden ? "隐藏会话" : "消息").font(.title2.bold())
+            Spacer()
+            if tab == 0 && hidden {
+              Icon("eye", "返回消息") { hidden = false }
+            }
+            plusMenu
+          }.padding(.horizontal, 18).padding(.bottom, 10)
+          HStack(spacing: 4) {
+            TextField("搜索", text: $search)
+              .textFieldStyle(.roundedBorder).controlSize(.large)
+              .onExitCommand { search = "" }
+            if !search.isEmpty {
+              Icon("xmark.circle.fill", "清除搜索") { search = "" }
+            }
+          }.padding(.horizontal, 14).padding(.bottom, 8)
+          roomList(tab == 1)
+          HStack(spacing: 12) {
+            desktopTab(0, "bubble.left.and.bubble.right.fill", "消息", s.total)
+            desktopTab(1, "person.2.fill", "好友", pending)
+            desktopTab(2, "person.crop.circle", "我", 0)
+          }.padding(5).modifier(GlassBar()).padding(.vertical, 12)
+        }
+        .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 420)
       } detail: {
-        detail
-      }
+        detail.frame(minWidth: 460)
+      }.navigationSplitViewStyle(.balanced)
     #endif
   }
   var body: some View {
@@ -345,7 +429,7 @@ struct Root: View {
               }.navigationTitle(modal).toolbar {
                 ToolbarItem(placement: .cancellationAction) { Icon("xmark", "关闭") { modal = "" } }
               }
-            }.formStyle(.grouped).textFieldStyle(PicoField())
+            }.formStyle(.grouped)
               #if os(macOS)
                 .frame(width: 520, height: 560)
               #endif
@@ -363,6 +447,8 @@ struct ChatPreferences: View {
         Toggle(isOn: Binding(get: { s.typewriter }, set: { s.setTypewriter($0) })) {
           Label("打字机", systemImage: "keyboard")
         }
+      } header: {
+        Text("输入与隐私")
       } footer: {
         Text("开启后，你和对方可以在私聊中实时看到彼此的草稿。该设置会同步到其他设备。")
       }
@@ -399,36 +485,54 @@ struct Login: View {
       LinearGradient(
         colors: [.mint.opacity(0.18), .clear], startPoint: .topLeading, endPoint: .bottomTrailing
       ).ignoresSafeArea()
-      ScrollView {
-        VStack(spacing: 17) {
-          HStack {
-            Image(systemName: "message.fill").foregroundStyle(.teal)
-            Text("PicoChat")
-          }.font(.largeTitle.bold()).padding()
-          Picker("", selection: $register) {
-            Text("登录").tag(false)
-            Text("注册").tag(true)
-          }.pickerStyle(.segmented).labelsHidden()
-          TextField("用户名", text: $name)
-          if register {
-            TextField("昵称", text: $nick)
-            TextField("邮箱", text: $email)
-          }
-          SecureField("密码", text: $password).onSubmit(submit)
-          if config {
-            TextField("服务器", text: $model.base)
-            if register { SecureField("管理员注册码（选填）", text: $code) }
-          }
-          HStack {
-            Icon("gearshape", "服务器") { config.toggle() }
-            Spacer()
-            Button(action: submit) { Image(systemName: "arrow.right").frame(width: 88, height: 28) }
+      GeometryReader { bounds in
+        ScrollView {
+          VStack(spacing: 16) {
+            VStack(spacing: 10) {
+              #if os(macOS)
+                Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(
+                  width: 80, height: 80)
+              #else
+                Image(systemName: "message.fill").font(.largeTitle).foregroundStyle(.teal)
+              #endif
+              Text("PicoChat").font(.largeTitle.bold())
+            }.padding(.bottom, 6)
+            Picker("", selection: $register) {
+              Text("登录").tag(false)
+              Text("注册").tag(true)
+            }.pickerStyle(.segmented).labelsHidden()
+            TextField("用户名", text: $name)
+            if register {
+              TextField("昵称", text: $nick)
+              TextField("邮箱", text: $email)
+            }
+            SecureField("密码", text: $password).onSubmit(submit)
+            if config {
+              TextField("服务器", text: $model.base)
+              if register { SecureField("管理员注册码（选填）", text: $code) }
+            }
+            HStack {
+              Icon("gearshape", "服务器") { config.toggle() }.foregroundStyle(.secondary)
+              Spacer()
+              Button(action: submit) {
+                HStack {
+                  if busy {
+                    ProgressView().controlSize(.small)
+                  } else {
+                    Text(register ? "注册" : "登录")
+                    Image(systemName: "arrow.right")
+                  }
+                }.frame(width: 92, height: 24)
+              }
               .buttonStyle(.borderedProminent).accessibilityLabel(register ? "注册" : "登录").disabled(
                 busy)
-          }
-        }.textFieldStyle(PicoField()).controlSize(.large).padding(28).frame(maxWidth: 390)
-          .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28)).padding(.horizontal)
-          .padding(.vertical, 60).frame(maxWidth: .infinity)
+            }
+          }.controlSize(.large).padding(28).frame(maxWidth: 390)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28)).padding(
+              .horizontal
+            )
+            .padding(.vertical, 22).frame(maxWidth: .infinity, minHeight: bounds.size.height)
+        }.scrollBounceBehavior(.basedOnSize)
       }
     }
   }
@@ -517,10 +621,16 @@ struct Profile: View {
   @State var loading = false
   var body: some View {
     Form {
-      Section {
-        #if os(macOS)
-          NavigationLink("设置") { ChatPreferences() }
-        #endif
+      #if os(macOS)
+        Section("偏好设置") {
+          NavigationLink {
+            ChatPreferences()
+          } label: {
+            Label("设置", systemImage: "gearshape")
+          }
+        }
+      #endif
+      Section("个人资料") {
         PersonRow(p: s.me)
         Text(s.me.email ?? "").foregroundStyle(.secondary)
         PhotosPicker(selection: $pic, matching: .images) {
@@ -550,7 +660,7 @@ struct Profile: View {
           }
         }
       }
-      Section {
+      Section("聊天记录") {
         Button {
           s.run {
             backup.data = try await s.call("export")
@@ -624,7 +734,7 @@ struct Admin: View {
       }
     }.onAppear { load([:]) }.sheet(item: $target) { p in
       VStack(spacing: 18) {
-        TextField("徽章", text: $badge).textFieldStyle(PicoField())
+        TextField("徽章", text: $badge)
         HStack {
           Button("取消") { target = nil }
           Button("保存") {
@@ -639,30 +749,27 @@ struct Admin: View {
     s.run { panel = try JSONDecoder().decode(Dashboard.self, from: await s.call("admin", body)) }
   }
 }
-struct PicoField: TextFieldStyle {
-  func _body(configuration: TextField<Self._Label>) -> some View {
-    configuration.textFieldStyle(.plain).modifier(PicoGlass())
+
+struct GlassBar: ViewModifier {
+  func body(content: Content) -> some View {
+    if #available(macOS 26, iOS 26, *) {
+      content.glassEffect(.regular, in: Capsule())
+    } else {
+      content.background(.regularMaterial, in: Capsule())
+    }
   }
 }
-struct PicoGlass: ViewModifier {
-  @FocusState private var active: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduced
+
+struct MessageGlass: ViewModifier {
+  var outgoing = false
+  var radius: CGFloat = 18
   func body(content: Content) -> some View {
-    let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
-    return content.focused($active).padding(.horizontal, 14).padding(.vertical, 11)
-      .background {
-        if #available(iOS 26.0, macOS 26.0, *) {
-          Color.clear.glassEffect(
-            .regular.tint(Color.mint.opacity(active ? 0.16 : 0.025)).interactive(), in: shape)
-        } else {
-          shape.fill(.ultraThinMaterial)
-        }
-      }.overlay(
-        shape.stroke(active ? Color.mint.opacity(0.72) : Color.white.opacity(0.22), lineWidth: 1)
-          .allowsHitTesting(false)
-      )
-      .shadow(color: .teal.opacity(active ? 0.14 : 0.03), radius: active ? 10 : 3, y: 3)
-      .scaleEffect(active && !reduced ? 1.012 : 1)
-      .animation(reduced ? nil : .spring(duration: 0.28), value: active)
+    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+    let tint = outgoing ? Color.mint.opacity(0.24) : Color.clear
+    if #available(iOS 26, macOS 26, *) {
+      content.glassEffect(.regular.tint(tint), in: shape)
+    } else {
+      content.background(tint, in: shape).background(.regularMaterial, in: shape)
+    }
   }
 }

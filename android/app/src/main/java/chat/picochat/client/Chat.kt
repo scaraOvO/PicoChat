@@ -1,0 +1,613 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package chat.picochat.client
+
+import android.content.Context
+import android.text.InputType
+import android.util.Base64
+import android.view.Gravity
+import android.widget.EditText
+import androidx.activity.compose.*
+import androidx.activity.result.contract.ActivityResultContracts.*
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Forward
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.widget.doOnTextChanged
+import coil.compose.AsyncImage
+import kotlinx.coroutines.*
+
+private class DraftField(ctx: Context) : EditText(ctx) {
+    var protect: () -> Unit = {}
+    var changed: (String) -> Unit = {}
+    var syncing = false
+
+    init {
+        inputType =
+            InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        gravity = Gravity.TOP or Gravity.START
+        background = null
+        setPadding(0, 0, 0, 0)
+        textSize = 17f
+        doOnTextChanged { text, _, _, count ->
+            if (!syncing) {
+                // IMEs can insert clipboard text without using the context menu.
+                if (count > 1) protect()
+                changed(text.toString())
+            }
+        }
+    }
+
+    override fun onTextContextMenuItem(id: Int): Boolean {
+        if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) protect()
+        return super.onTextContextMenuItem(id)
+    }
+}
+
+@Composable
+fun Conversation(s: Session, r: Json) {
+    var expanded by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    var privateDraft by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
+    var options by remember { mutableStateOf<Json?>(null) }
+    var quote by remember { mutableStateOf<Json?>(null) }
+    var file by remember { mutableStateOf<Json?>(null) }
+    var uploading by remember { mutableStateOf(false) }
+    var burn by remember { mutableStateOf(false) }
+    var due by remember { mutableLongStateOf(0) }
+    var search by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var revealed by remember { mutableStateOf("") }
+    val list = rememberLazyListState()
+    val ctx = LocalContext.current
+    val muted = s.muted(r)
+    val rows = s.messages.filter { it.str("text").contains(query, true) }
+    fun back() {
+        if (expanded) expanded = false
+        else if (search) {
+            search = false
+            query = ""
+        } else s.open("")
+    }
+    fun protect() {
+        if (!privateDraft) {
+            privateDraft = true
+            s.typing(r.room, "")
+        }
+    }
+    fun send() {
+        if (muted || s.sending || uploading || (draft.isBlank() && file == null)) return
+        val body = json("room" to r.room, "text" to draft)
+        quote?.let { body.put("reply", it.str("_id")) }
+        file?.let { body.put("file", it.str("key")) }
+        if (burn) body.put("burn", true)
+        if (due > 0) body.put("due", due)
+        s.sending = true
+        s.task {
+            try {
+                s.api("send", body)
+                s.typing(r.room, "")
+                draft = ""
+                quote = null
+                file = null
+                expanded = false
+                burn = false
+                privateDraft = false
+                if (due > 0) s.error = "已安排发送"
+                due = 0
+                s.sync()
+            } finally {
+                s.sending = false
+            }
+        }
+    }
+    val pick =
+        rememberLauncherForActivityResult(OpenDocument()) { uri ->
+            if (uri != null) {
+                uploading = true
+                s.task {
+                    try {
+                        file = s.upload(uri)
+                    } finally {
+                        uploading = false
+                    }
+                }
+            }
+        }
+    BackHandler { back() }
+    val feedback = LocalHapticFeedback.current
+    LaunchedEffect(s.pat) {
+        if (s.pat == s.me.uid) feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    LaunchedEffect(rows.lastOrNull()?.str("_id"), expanded, s.writing.toMap()) {
+        if (!expanded && !search && rows.isNotEmpty()) list.scrollToItem(rows.size)
+    }
+    Column(Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = {
+                Column {
+                    Line(s.title(r))
+                    Text(
+                        if (r.group) "${r.ids("members").size} 人" else s.peer(r).str("status"),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            },
+            navigationIcon = { Action(Icons.AutoMirrored.Rounded.ArrowBack, "返回", ::back) },
+            actions = {
+                if (!expanded) {
+                    Action(Icons.Rounded.Search, "搜索") {
+                        search = !search
+                        query = ""
+                    }
+                    Action(Icons.Rounded.MoreHoriz, "会话设置") { settings = true }
+                }
+            },
+        )
+        AnimatedVisibility(search && !expanded) { Input("搜索消息", query) { query = it } }
+        if (!expanded) {
+            if (r.str("announcement").isNotEmpty()) Header(r.str("announcement"))
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                state = list,
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(rows, key = { it.str("_id") }) { msg ->
+                    Box(Modifier.animateItem()) {
+                        Bubble(s, r, msg, { options = msg }, { revealed = it })
+                    }
+                }
+                item {
+                    if (s.writing.isNotEmpty())
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (r.group) {
+                                Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                                    s.writing.keys.take(3).forEach { Avatar(s.user(it), size = 24) }
+                                }
+                                Text(" 正在输入…", style = MaterialTheme.typography.labelSmall)
+                            } else if (s.live(r)) {
+                                val blink = rememberInfiniteTransition(label = "typing")
+                                val opacity by
+                                    blink.animateFloat(
+                                        .2f,
+                                        1f,
+                                        infiniteRepeatable(tween(500), RepeatMode.Reverse),
+                                        label = "cursor",
+                                    )
+                                Text(s.writing.values.first(), Modifier.weight(1f, false))
+                                Text(
+                                    "▏",
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = opacity),
+                                )
+                            }
+                        }
+                }
+            }
+        }
+        Surface(
+            Modifier.then(if (expanded) Modifier.weight(1f) else Modifier)
+                .padding(12.dp)
+                .fillMaxWidth()
+                .animateContentSize(),
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            Column(Modifier.padding(10.dp)) {
+                if (quote != null || file != null || burn || due > 0)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            listOfNotNull(
+                                    quote?.str("text"),
+                                    file?.str("name"),
+                                    if (burn) "阅后即焚" else null,
+                                    if (due > 0) clock(due) else null,
+                                )
+                                .joinToString(" · "),
+                            Modifier.weight(1f),
+                            maxLines = 1,
+                        )
+                        Action(Icons.Rounded.Close, "清除") {
+                            quote = null
+                            file = null
+                            burn = false
+                            due = 0
+                        }
+                    }
+                Row(Modifier.then(if (expanded) Modifier.weight(1f) else Modifier)) {
+                    val colors = MaterialTheme.colorScheme
+                    AndroidView(
+                        factory = { DraftField(it) },
+                        modifier =
+                            Modifier.weight(1f)
+                                .padding(10.dp)
+                                .then(
+                                    if (expanded) Modifier.fillMaxHeight()
+                                    else Modifier.heightIn(32.dp, 120.dp)
+                                ),
+                        update = { v ->
+                            v.protect = { if (!r.group) protect() }
+                            v.changed = { text ->
+                                draft = text
+                                if (!privateDraft || r.group) s.typing(r.room, text)
+                            }
+                            v.isEnabled = !muted && !s.sending
+                            v.setTextColor(colors.onSurface.toArgb())
+                            v.setHintTextColor(colors.onSurfaceVariant.toArgb())
+                            v.hint = if (muted) "已禁言" else if (privateDraft) "隐私输入" else "消息"
+                            if (v.text.toString() != draft) {
+                                v.syncing = true
+                                v.setText(draft)
+                                v.setSelection(draft.length)
+                                v.syncing = false
+                            }
+                        },
+                    )
+                    Action(
+                        if (expanded) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                        if (expanded) "收起" else "全屏输入",
+                    ) {
+                        expanded = !expanded
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        IconButton({ menu = true }, enabled = !muted && !s.sending && !uploading) {
+                            Icon(Icons.Rounded.Add, "更多")
+                        }
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem(
+                                { Text("图片、视频或文件") },
+                                {
+                                    menu = false
+                                    burn = false
+                                    pick.launch(arrayOf("*/*"))
+                                },
+                            )
+                            DropdownMenuItem(
+                                { Text("阅后即焚") },
+                                {
+                                    menu = false
+                                    protect()
+                                    burn = true
+                                    file = null
+                                },
+                            )
+                            DropdownMenuItem(
+                                { Text("定时发送") },
+                                {
+                                    menu = false
+                                    val cal = java.util.Calendar.getInstance()
+                                    android.app
+                                        .DatePickerDialog(
+                                            ctx,
+                                            { _, y, m, d ->
+                                                android.app
+                                                    .TimePickerDialog(
+                                                        ctx,
+                                                        { _, h, min ->
+                                                            cal.set(y, m, d, h, min, 0)
+                                                            due = cal.timeInMillis
+                                                            protect()
+                                                        },
+                                                        cal.get(java.util.Calendar.HOUR_OF_DAY),
+                                                        cal.get(java.util.Calendar.MINUTE),
+                                                        true,
+                                                    )
+                                                    .show()
+                                            },
+                                            cal.get(java.util.Calendar.YEAR),
+                                            cal.get(java.util.Calendar.MONTH),
+                                            cal.get(java.util.Calendar.DAY_OF_MONTH),
+                                        )
+                                        .show()
+                                },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (!r.group) {
+                        Icon(
+                            if (privateDraft) Icons.Rounded.VisibilityOff
+                            else Icons.Rounded.Visibility,
+                            "本次隐私输入",
+                            Modifier.combinedClickable(onClick = ::protect, onLongClick = ::protect)
+                                .padding(12.dp),
+                            tint =
+                                if (privateDraft) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    FilledIconButton(
+                        ::send,
+                        enabled =
+                            !s.sending &&
+                                !muted &&
+                                !uploading &&
+                                (draft.isNotBlank() || file != null),
+                    ) {
+                        if (s.sending || uploading) CircularProgressIndicator(Modifier.size(20.dp))
+                        else Icon(Icons.Rounded.ArrowUpward, "发送")
+                    }
+                }
+            }
+        }
+    }
+    if (settings) RoomOptions(s, r) { settings = false }
+    options?.let { msg -> MessageMenu(s, r, msg, { options = null }, { quote = msg }) }
+    if (revealed.isNotEmpty()) {
+        LaunchedEffect(revealed) {
+            delay(10000)
+            revealed = ""
+        }
+        androidx.lifecycle.compose.LifecycleEventEffect(
+            androidx.lifecycle.Lifecycle.Event.ON_PAUSE
+        ) {
+            revealed = ""
+        }
+        AlertDialog(
+            { revealed = "" },
+            confirmButton = { TextButton({ revealed = "" }) { Text("关闭") } },
+            text = { Text(revealed) },
+        )
+    }
+}
+
+private fun Session.action(
+    r: Json,
+    m: Json,
+    cmd: String,
+    emoji: String = "",
+    done: (Json) -> Unit = {},
+) =
+    change(
+        "message",
+        json("room" to r.room, "mid" to m.str("_id"), "cmd" to cmd, "emoji" to emoji),
+        done,
+    )
+
+@Composable
+private fun Bubble(s: Session, r: Json, m: Json, menu: () -> Unit, reveal: (String) -> Unit) {
+    val from = m.optInt("from")
+    val mine = from == s.me.uid
+    val haptic = LocalHapticFeedback.current
+    val time = m.optLong("time")
+    val peer = s.peer(r).uid.toString()
+    val receipt =
+        when {
+            !mine || r.group -> ""
+            r.obj("read").optLong(peer) >= time -> "已读"
+            r.obj("delivered").optLong(peer) >= time -> "已送达"
+            else -> "已发送"
+        }
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+    ) {
+        if (!mine) {
+            val angle by
+                animateFloatAsState(
+                    if (s.pat == from) 14f else 0f,
+                    spring(dampingRatio = .28f),
+                    label = "pat",
+                )
+            Box(
+                Modifier.rotate(angle)
+                    .combinedClickable(
+                        onClick = {},
+                        onDoubleClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            s.change("send", json("room" to r.room, "pat" to from))
+                        },
+                    )
+            ) {
+                Avatar(s.user(from), size = 34)
+            }
+            Spacer(Modifier.width(8.dp))
+        }
+        Surface(
+            Modifier.widthIn(max = 285.dp)
+                .combinedClickable(
+                    onLongClick = menu,
+                    onDoubleClick = {
+                        if (!m.optBoolean("burn") && !m.optBoolean("recalled"))
+                            s.action(r, m, "react", "👍")
+                    },
+                    onClick = {
+                        if (m.optBoolean("burn") && !m.optBoolean("consumed"))
+                            s.action(r, m, "open") { reveal(it.str("text")) }
+                    },
+                ),
+            color =
+                if (mine) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape =
+                RoundedCornerShape(
+                    20.dp,
+                    20.dp,
+                    if (mine) 5.dp else 20.dp,
+                    if (mine) 20.dp else 5.dp,
+                ),
+        ) {
+            Column(
+                Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (r.group && !mine)
+                    Text(
+                        s.name(s.user(from)),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                if (m.has("reply"))
+                    Text(
+                        "↪ " +
+                            (s.messages.find { it.str("_id") == m.str("reply") }?.str("text")
+                                ?: "消息不可用"),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                    )
+                if (m.has("file")) Attachment(s, r, m.obj("file"))
+                Text(m.str("text"))
+                val choices = m.optJSONArray("options")
+                if (choices != null)
+                    for (i in 0 until choices.length()) {
+                        val votes = m.obj("votes")
+                        val n = votes.keys().asSequence().count { votes.optInt(it) == i }
+                        TextButton({
+                            s.change(
+                                "message",
+                                json(
+                                    "room" to r.room,
+                                    "mid" to m.str("_id"),
+                                    "cmd" to "vote",
+                                    "index" to i,
+                                ),
+                            )
+                        }) {
+                            Text(choices.getString(i) + " · " + n)
+                        }
+                    }
+                val reactions = m.obj("reactions")
+                if (reactions.length() > 0)
+                    Text(reactions.keys().asSequence().joinToString("") { reactions.str(it) })
+                Text(clock(time) + " " + receipt, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Attachment(s: Session, r: Json, file: Json) {
+    val resolver = LocalContext.current.contentResolver
+    var bytes by remember(file.str("key")) { mutableStateOf<ByteArray?>(null) }
+    suspend fun load(): ByteArray {
+        val result = s.api("download", json("key" to file.str("key"), "room" to r.room))
+        return Base64.decode(result.str("data"), Base64.DEFAULT)
+    }
+    if (file.str("mime").startsWith("image/")) {
+        LaunchedEffect(file.str("key")) {
+            try {
+                bytes = load()
+            } catch (e: java.util.concurrent.CancellationException) {
+                throw e
+            } catch (_: Exception) {}
+        }
+        bytes?.let {
+            AsyncImage(it, file.str("name"), Modifier.widthIn(max = 230.dp).heightIn(max = 220.dp))
+        }
+    }
+    val save =
+        rememberLauncherForActivityResult(
+            CreateDocument(file.str("mime").ifEmpty { "application/octet-stream" })
+        ) { uri ->
+            if (uri != null)
+                s.task {
+                    val data = bytes ?: load()
+                    withContext(Dispatchers.IO) {
+                        requireNotNull(resolver.openOutputStream(uri)).use { it.write(data) }
+                    }
+                    s.error = "已保存"
+                }
+        }
+    TextButton({ save.launch(file.str("name")) }) {
+        Icon(Icons.Rounded.Download, "下载原件")
+        Line(file.str("name"))
+    }
+}
+
+@Composable
+private fun MessageMenu(s: Session, r: Json, m: Json, close: () -> Unit, reply: () -> Unit) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var forward by remember { mutableStateOf(false) }
+    Panel("消息", close) {
+        if (forward) {
+            s.rooms.forEach { dest ->
+                ListItem(
+                    { Line(s.title(dest)) },
+                    Modifier.clickable {
+                        s.change(
+                            "send",
+                            json("room" to dest.room, "source" to r.room, "forward" to m.str("_id")),
+                        ) {
+                            close()
+                        }
+                    },
+                )
+            }
+        } else if (!m.optBoolean("recalled")) {
+            if (!m.optBoolean("burn")) {
+                Row {
+                    listOf("👍", "❤️", "😂", "😮", "😢", "🎉").forEach { emoji ->
+                        IconButton({
+                            s.action(r, m, "react", emoji)
+                            close()
+                        }) {
+                            Text(emoji)
+                        }
+                    }
+                }
+                Row {
+                    Action(Icons.Rounded.ContentCopy, "复制") {
+                        scope.launch {
+                            clipboard.setClipEntry(
+                                ClipEntry(
+                                    android.content.ClipData.newPlainText("PicoChat", m.str("text"))
+                                )
+                            )
+                            close()
+                        }
+                    }
+                    Action(Icons.AutoMirrored.Rounded.Reply, "引用") {
+                        reply()
+                        close()
+                    }
+                    Action(Icons.AutoMirrored.Rounded.Forward, "转发") { forward = true }
+                    Action(
+                        if (m.optBoolean("star")) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                        "收藏",
+                    ) {
+                        s.action(r, m, "star")
+                        close()
+                    }
+                }
+            }
+            Row {
+                if (m.optInt("from") == s.me.uid || s.boss(r))
+                    TextButton({
+                        s.action(r, m, "recall")
+                        close()
+                    }) {
+                        Text("撤回")
+                    }
+                TextButton({
+                    s.action(r, m, "delete")
+                    close()
+                }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        } else Text("消息已撤回")
+    }
+}

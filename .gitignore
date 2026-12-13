@@ -19,3 +19,11 @@ build/
 *.app/
 *.ipa
 *.zip
+
+.gradle/
+.kotlin/
+.idea/
+local.properties
+*.jks
+*.keystore
+*.apk

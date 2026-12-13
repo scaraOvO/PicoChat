@@ -1,6 +1,6 @@
 # PicoChat
 
-PicoChat 是一款支持 Web、iOS、macOS 和 Windows 的即时通讯应用，适合个人或小团队用 Docker 在单台服务器上部署。
+PicoChat 是一款支持 Web、Android、iOS、macOS 和 Windows 的即时通讯应用，适合个人或小团队用 Docker 在单台服务器上部署。
 
 - **私聊**支持逐字预览、退格同步、好友备注和隐身。草稿在发送前就会传给对方，不写入消息库。
 - **群聊**只显示正在输入的成员头像，最多叠放三个。群主和管理员可按权限管理成员。
@@ -11,6 +11,7 @@ PicoChat 是一款支持 Web、iOS、macOS 和 Windows 的即时通讯应用，�
 | 部分 | 技术 | 用途 |
 | --- | --- | --- |
 | Web | React 19、Lucide、esbuild | 响应式聊天界面和管理后台 |
+| Android | Kotlin、Jetpack Compose、Material 3、OkHttp | 原生界面与 WebSocket 实时通信 |
 | Apple | SwiftUI、Observation、URLSession | iOS 17+ 和 macOS 14+ 原生客户端 |
 | Windows | Electron、Electron Packager | Win11 风格桌面窗口，加载服务端网页 |
 | 服务端 | Node.js 24、Express 5、ws | HTTP API、WebSocket 在线状态和实时输入 |
@@ -78,9 +79,14 @@ sudo nginx -t && sudo systemctl reload nginx
 | --- | --- |
 | Web | 部署时自动构建，直接打开服务地址 |
 | iOS / macOS | 在 Xcode 打开 `PicoChat.xcodeproj`，选择模拟器或 My Mac。真机需选择 Team 并配置唯一的 Bundle Identifier。可在本地 `LocalSigning.xcconfig` 中设置 `DEVELOPMENT_TEAM` |
+| Android 8.0+ | 用 Android Studio 打开 [android](android)，安装 SDK Platform 37、Build Tools 36.0.0，选择模拟器或真机运行 app 模块。命令行在 android 目录执行 `./gradlew assembleDebug`，输出为 `app/build/outputs/apk/debug/app-debug.apk` |
 | Windows 11 x64 | 安装 Node.js 24+ 后运行 `npm ci` 和 `npm run windows`。在 `dist/PicoChat-win32-x64` 下新建 `server.txt`，写入 HTTPS 根地址，再运行 `PicoChat.exe`。未配置时默认连接本机 8787 |
 
 **自托管注意事项**：Apple 客户端默认连接 `https://pico.xym.one`。请在登录页点齿轮，先改为自己的服务地址，再登录或注册。iPhone 模拟器可用 Mac 的 `http://localhost:8787`，真机请使用 HTTPS 域名。Apple 客户端将登录令牌保存在系统钥匙串。
+
+Android 默认连接 `https://pico.xym.one`。自托管时，在 [Session.kt](android/app/src/main/java/chat/picochat/client/Session.kt) 修改 `SERVER` 为自己的 HTTPS 根地址后重新构建。切换服务前先退出原账号。Android 首版使用前台 WebSocket，后台离线推送尚未接入。账号与安全、消息管理、聊天记录、输入与隐私在「我」页分组呈现。
+
+Apple 和 Android 客户端可点击输入区右上角展开编辑，收起后保留草稿。Mac 在普通模式用 Return 发送、Shift + Return 换行。展开后 Return 换行，点击箭头发送。iOS 26 和 macOS 26 使用 SwiftUI 原生玻璃效果，旧系统使用系统材质。
 
 iPhone 底部依次为消息、好友、我。右上角加号可搜索、添加好友、创建群聊，管理员还能进入管理后台。在「我 → 设置 → 打字机」可关闭私聊草稿收发。Mac 在个人设置中打开「设置」。开关按账号同步，不影响群聊输入状态。
 

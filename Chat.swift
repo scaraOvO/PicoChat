@@ -13,6 +13,10 @@ struct Chat: View {
   @Environment(\.scenePhase) var phase
   let r: Room
   let settings: () -> Void
+  @Binding var columns: NavigationSplitViewVisibility
+  @State private var previousColumns = NavigationSplitViewVisibility.all
+  @State private var expanded = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State var draft = ""
   @State var privacy = false
   @State var burn = false
@@ -54,21 +58,23 @@ struct Chat: View {
   }
   var body: some View {
     VStack(spacing: 0) {
-      if filtering { searchPanel }
-      if let text = r.announcement, !text.isEmpty {
-        Label(text, systemImage: "megaphone").font(.caption).lineLimit(3).padding(6)
-      }
-      timeline
-      if r.owner != nil && !writers.isEmpty {
-        HStack {
-          HStack(spacing: -7) {
-            ForEach(writers.prefix(3), id: \.self) { uid in
-              Avatar(p: s.user(uid), size: 23).overlay(Circle().stroke(.background, lineWidth: 1))
+      if !expanded {
+        if filtering { searchPanel }
+        if let text = r.announcement, !text.isEmpty {
+          Label(text, systemImage: "megaphone").font(.caption).lineLimit(3).padding(6)
+        }
+        timeline
+        if r.owner != nil && !writers.isEmpty {
+          HStack {
+            HStack(spacing: -7) {
+              ForEach(writers.prefix(3), id: \.self) { uid in
+                Avatar(p: s.user(uid), size: 23).overlay(Circle().stroke(.background, lineWidth: 1))
+              }
             }
-          }
-          Text("正在输入…").font(.caption2).foregroundStyle(.secondary)
-          Spacer()
-        }.padding(.horizontal)
+            Text("正在输入…").font(.caption2).foregroundStyle(.secondary)
+            Spacer()
+          }.padding(.horizontal)
+        }
       }
       composer
     }.background(Color(pico: r.pref?.background).opacity(0.35))
@@ -76,22 +82,24 @@ struct Chat: View {
       .animation(.easeInOut(duration: 0.22), value: privacy)
       .toolbar {
         ToolbarItem(placement: .principal) {
-          VStack {
-            HStack(spacing: 6) {
-              if r.owner == nil {
-                Avatar(p: s.peer(r), size: 23).rotationEffect(.degrees(s.shaken == nil ? 0 : 18))
-                  .animation(.spring(duration: 0.25, bounce: 0.7), value: s.shaken).onTapGesture(
-                    count: 2
-                  ) { sendBody(["pat": s.peer(r).uid]) }
-              }
-              Text(s.title(r)).font(.headline)
+          HStack(spacing: 8) {
+            if r.owner == nil {
+              Avatar(p: s.peer(r), size: 23).rotationEffect(.degrees(s.shaken == nil ? 0 : 18))
+                .animation(.spring(duration: 0.25, bounce: 0.7), value: s.shaken).onTapGesture(
+                  count: 2
+                ) { sendBody(["pat": s.peer(r).uid]) }
             }
-            Text(r.owner == nil ? s.peer(r).status : String(r.members.count) + " 人").font(.caption)
+            VStack(alignment: .leading, spacing: 1) {
+              Text(s.title(r)).font(.headline).lineLimit(1)
+              Text(r.owner == nil ? s.peer(r).status : String(r.members.count) + " 人").font(
+                .caption
+              )
               .foregroundStyle(.secondary)
-          }
+            }
+          }.padding(.horizontal, 6)
         }
         ToolbarItemGroup {
-          Icon("magnifyingglass", "搜索") { withAnimation { filtering.toggle() } }
+          if !expanded { Icon("magnifyingglass", "搜索") { withAnimation { filtering.toggle() } } }
           Icon("ellipsis.circle", "会话设置", settings)
         }
       }
@@ -115,7 +123,7 @@ struct Chat: View {
             }
           }
         }
-        .textFieldStyle(PicoField()).overlay(alignment: .bottom) { Feedback() }
+        .overlay(alignment: .bottom) { Feedback() }
         #if os(macOS)
           .frame(width: 440, height: 470)
         #endif
@@ -134,7 +142,10 @@ struct Chat: View {
         committing = false
         if !privacy || r.owner != nil { s.typing(v, in: r) }
       }
-      .onDisappear { s.typing("", in: r) }
+      .onDisappear {
+        if expanded { toggleEditor() }
+        s.typing("", in: r)
+      }
       .fileImporter(isPresented: $picker, allowedContentTypes: [.data]) { result in
         s.run {
           let url = try result.get()
@@ -237,7 +248,7 @@ struct Chat: View {
               HStack(spacing: 3) {
                 Text(text)
                 Cursor()
-              }.padding(11).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16)).frame(
+              }.padding(11).modifier(MessageGlass()).frame(
                 maxWidth: .infinity, alignment: .leading
               ).matchedGeometryEffect(id: "live-\(uid)-\(text)", in: morph, properties: .position)
                 .transition(.opacity)
@@ -266,7 +277,26 @@ struct Chat: View {
           Icon("xmark", "清除选项") { clear() }
         }.font(.caption).lineLimit(1)
       }
-      HStack(spacing: 9) {
+      HStack(alignment: .top, spacing: 4) {
+        SafeComposer(
+          value: $draft, hint: muted ? "已禁言" : privacy ? "隐私输入" : "消息",
+          protect: protect, submit: send, expanded: expanded
+        )
+        .frame(minHeight: 40, maxHeight: expanded ? .infinity : 48)
+        .overlay(alignment: .topLeading) {
+          if draft.isEmpty {
+            Text(muted ? "已禁言" : privacy ? "隐私输入" : "消息")
+              .font(.body).foregroundStyle(.secondary).padding(.leading, 10).padding(.top, 8)
+              .allowsHitTesting(false).accessibilityHidden(true)
+          }
+        }.disabled(muted)
+        Icon(
+          expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+          expanded ? "收起" : "全屏输入", toggleEditor
+        ).foregroundStyle(.secondary)
+          .padding(.top, 3)
+      }
+      HStack(spacing: 14) {
         Menu {
           Button("照片或视频", systemImage: "photo") { photos = true }
           Button("文件", systemImage: "paperclip") { picker = true }
@@ -285,12 +315,12 @@ struct Chat: View {
           }
         } label: {
           Image(systemName: "plus.circle").font(.title2)
-        }.disabled(muted)
-        SafeComposer(
-          value: $draft, hint: muted ? "已禁言" : privacy ? "隐私输入" : "消息", protect: protect,
-          submit: send
-        )
-        .frame(height: 24).modifier(PicoGlass()).disabled(muted)
+        }
+        #if os(macOS)
+          .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        #endif
+        .accessibilityLabel("更多操作").help("更多操作").disabled(muted)
+        Spacer()
         if r.owner == nil {
           Image(systemName: privacy ? "eye.slash.fill" : "eye").frame(width: 28, height: 36)
             .foregroundStyle(privacy ? Color.orange : Color.secondary).contentShape(Rectangle())
@@ -303,7 +333,21 @@ struct Chat: View {
         Icon("arrow.up.circle.fill", "发送", send).font(.title).disabled(
           muted || draft.isEmpty && file == nil)
       }
-    }.padding(12)
+    }.padding(.horizontal, 14).padding(.vertical, 8)
+      .modifier(MessageGlass(radius: 25)).padding(12)
+  }
+  func toggleEditor() {
+    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+      expanded.toggle()
+      #if os(macOS)
+        if expanded {
+          previousColumns = columns
+          columns = .detailOnly
+        } else {
+          columns = previousColumns
+        }
+      #endif
+    }
   }
   @ViewBuilder var panel: some View {
     switch sheet {
@@ -389,6 +433,7 @@ struct Chat: View {
     if !mentions.isEmpty { body["mentions"] = mentions }
     committing = !draft.isEmpty && !scheduled
     sendBody(body)
+    if expanded { toggleEditor() }
     draft = ""
     privacy = false
     clear()

@@ -45,7 +45,7 @@ struct ProAccount: View {
   @State var stars: [Message] = []
   @State var jobs: [JobList.Job] = []
   var body: some View {
-    Section {
+    Section("通知") {
       Button {
         s.run {
           let allowed = try await UNUserNotificationCenter.current().requestAuthorization(options: [
@@ -63,6 +63,8 @@ struct ProAccount: View {
       } label: {
         Label("开启通知", systemImage: "bell")
       }
+    }
+    Section("消息管理") {
       NavigationLink {
         List(stars) { m in
           VStack(alignment: .leading) {
@@ -108,7 +110,7 @@ struct ProAccount: View {
         Label("待发送", systemImage: "clock")
       }
     }
-    Section {
+    Section("账号与安全") {
       NavigationLink {
         List(list) { d in
           VStack(alignment: .leading) {
@@ -394,31 +396,31 @@ struct ChatOptions: View {
     let hint: String
     let protect: () -> Void
     let submit: () -> Void
-    final class Field: UITextField, UITextFieldDelegate {
+    let expanded: Bool
+    final class Field: UITextView, UITextViewDelegate {
       var parent: SafeComposer?
       override func paste(_ sender: Any?) {
         parent?.protect()
         super.paste(sender)
       }
-      @objc func sync() { parent?.value = text ?? "" }
-      func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        parent?.submit()
-        return false
-      }
+      func textViewDidChange(_ view: UITextView) { parent?.value = text ?? "" }
     }
     func makeUIView(context: Context) -> Field {
       let v = Field()
-      v.parent = self
       v.delegate = v
-      v.returnKeyType = .send
-      v.addTarget(v, action: #selector(Field.sync), for: .editingChanged)
-      v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+      v.font = .preferredFont(forTextStyle: .body)
+      v.adjustsFontForContentSizeCategory = true
+      v.backgroundColor = .clear
+      v.textContainerInset = .init(top: 7, left: 5, bottom: 7, right: 5)
       return v
     }
     func updateUIView(_ v: Field, context: Context) {
+      let focus = expanded && v.parent?.expanded != true
       v.parent = self
-      v.placeholder = hint
+      v.isEditable = context.environment.isEnabled
+      v.accessibilityLabel = hint
       if v.text != value && v.markedTextRange == nil { v.text = value }
+      if focus && v.isEditable { DispatchQueue.main.async { v.becomeFirstResponder() } }
     }
   }
 #else
@@ -427,6 +429,7 @@ struct ChatOptions: View {
     let hint: String
     let protect: () -> Void
     let submit: () -> Void
+    let expanded: Bool
     final class Editor: NSTextView, NSTextViewDelegate {
       var parent: SafeComposer?
       override func paste(_ sender: Any?) {
@@ -439,22 +442,41 @@ struct ChatOptions: View {
         parent?.protect()
         return super.readSelection(from: pboard, type: type)
       }
-      override func insertNewline(_ sender: Any?) { parent?.submit() }
+      override func insertNewline(_ sender: Any?) {
+        if parent?.expanded == true || NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+          super.insertNewline(sender)
+        } else {
+          parent?.submit()
+        }
+      }
       func textDidChange(_ notification: Notification) { parent?.value = string }
     }
-    func makeNSView(context: Context) -> Editor {
-      let v = Editor()
+    func makeNSView(context: Context) -> NSScrollView {
+      let scroll = NSScrollView()
+      scroll.borderType = .noBorder
+      scroll.hasVerticalScroller = true
+      scroll.autohidesScrollers = true
+      let v = Editor(frame: scroll.contentView.bounds)
+      v.autoresizingMask = [.width]
+      v.textContainerInset = NSSize(width: 5, height: 7)
       v.parent = self
       v.delegate = v
       v.isRichText = false
+      scroll.drawsBackground = false
       v.drawsBackground = false
       v.font = .systemFont(ofSize: 15)
       v.textColor = .labelColor
-      v.isVerticallyResizable = false
+      v.isVerticallyResizable = true
+      v.maxSize = NSSize(
+        width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
       v.textContainer?.widthTracksTextView = true
-      return v
+      scroll.documentView = v
+      return scroll
     }
-    func updateNSView(_ v: Editor, context: Context) {
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+      guard let v = scroll.documentView as? Editor else { return }
+      v.isEditable = context.environment.isEnabled
+      if expanded && v.parent?.expanded != true && v.isEditable { v.window?.makeFirstResponder(v) }
       v.parent = self
       if v.string != value && !v.hasMarkedText() { v.string = value }
       v.setAccessibilityLabel(hint)
@@ -546,14 +568,11 @@ struct ChatBubble: View {
           Text(Date(timeIntervalSince1970: (m.time ?? 0) / 1000), style: .time)
           if mine { Text(receipt) }
         }.font(.caption2).foregroundStyle(.secondary)
-      }.padding(11).background(
-        mine ? Color.mint.opacity(0.22) : Color.secondary.opacity(0.11),
-        in: RoundedRectangle(cornerRadius: 17)
-      )
-      .contentShape(Rectangle()).onTapGesture(count: 2) {
-        if m.burn != true && m.recalled != true { action("react", ["emoji": "👍"]) }
-      }
-      .contextMenu { menu }
+      }.padding(11).modifier(MessageGlass(outgoing: mine))
+        .contentShape(Rectangle()).onTapGesture(count: 2) {
+          if m.burn != true && m.recalled != true { action("react", ["emoji": "👍"]) }
+        }
+        .contextMenu { menu }
       if !mine { Spacer(minLength: 45) }
     }
   }
