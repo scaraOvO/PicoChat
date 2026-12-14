@@ -58,7 +58,11 @@ struct Room: Codable, Identifiable, Hashable {
   func can(_ uid: Int) -> Bool { owner == uid || admins.contains(uid) }
 }
 struct Snapshot: Decodable { let me: Person, people: [Person], requests: [Int], rooms: [Room] }
+struct MessageLink: Decodable {
+  let url: String, host: String, only: Bool
+}
 struct Message: Decodable, Identifiable {
+  var links: [MessageLink]?
   let _id: String, from: Int, text: String
   var time: Double?, room: String?, file: Media?, reply: String?, burn: Bool?, consumed: Bool?,
     star: Bool?, mentions: [Int]?, reactions: [String: String]?, pinned: Bool?, recalled: Bool?,

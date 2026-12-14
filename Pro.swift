@@ -540,7 +540,10 @@ struct ChatBubble: View {
             }
           }
         } else {
-          Text(m.text)
+          if m.links?.first?.only != true { Text(m.text) }
+          ForEach(Array((m.links ?? []).enumerated()), id: \.element.url) { i, item in
+            MessageCard(item: item, room: r.id, mid: m.id, index: i)
+          }
         }
         if let items = m.options {
           ForEach(items.indices, id: \.self) { i in
@@ -596,6 +599,54 @@ struct ChatBubble: View {
         Button("撤回", systemImage: "arrow.uturn.backward") { action("recall") }
       }
       Button("删除", systemImage: "trash", role: .destructive) { action("delete") }
+    }
+  }
+}
+
+private struct MessageCard: View {
+  @Environment(Session.self) private var s
+  let item: MessageLink
+  let room: String, mid: String, index: Int
+  private struct Preview: Decodable {
+    let title: String?, description: String?, thumbnail: Data?
+  }
+  @State private var card: Preview?
+  var body: some View {
+    if let url = URL(string: item.url), ["http", "https"].contains(url.scheme),
+      url.host == item.host, url.user == nil, url.password == nil
+    {
+      Link(destination: url) {
+        HStack(spacing: 10) {
+          VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+              Image(systemName: "globe")
+              Text(item.host).lineLimit(1).truncationMode(.middle)
+              Image(systemName: "arrow.up.right")
+            }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text(card?.title?.isEmpty == false ? card?.title ?? item.url : item.url)
+              .font(.subheadline.weight(.semibold)).lineLimit(2)
+            if let detail = card?.description, !detail.isEmpty, detail != card?.title {
+              Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+          }.frame(maxWidth: .infinity, alignment: .leading)
+          if let bytes = card?.thumbnail {
+            nativeImage(bytes).resizable().scaledToFill().frame(width: 66, height: 66)
+              .clipShape(RoundedRectangle(cornerRadius: 9))
+          }
+        }.padding(10).frame(maxWidth: 300, alignment: .leading)
+          .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 12))
+          .contentShape(Rectangle())
+      }.buttonStyle(.plain).help(item.url)
+        .task(id: mid) {
+          guard card == nil else { return }
+          card = try? await JSONDecoder().decode(
+            Preview.self,
+            from: s.call(
+              "preview",
+              ["room": room, "mid": mid, "index": index]))
+        }
+    } else {
+      Text(item.url)
     }
   }
 }

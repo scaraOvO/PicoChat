@@ -733,3 +733,78 @@ blockquote {
     flex-basis: 40%;
   }
 }
+.link-card {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  width: min(328px, 100%);
+  min-height: 88px;
+  margin: 5px 0 2px;
+  padding: 10px 12px;
+  background: rgba(24, 106, 92, 0.07);
+  border-left: 3px solid var(--a);
+  border-radius: 12px;
+  color: inherit;
+  text-decoration: none;
+  white-space: normal;
+  transition: background 0.16s;
+}
+.link-card:hover,
+.link-card:focus-visible {
+  background: rgba(24, 106, 92, 0.14);
+}
+.link-copy {
+  flex: 1;
+  min-width: 0;
+  width: 212px;
+  display: grid;
+  gap: 4px;
+}
+.link-host {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--a);
+  font-size: 12px;
+}
+.link-host b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.link-host svg {
+  flex-shrink: 0;
+}
+.link-title,
+.link-desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.4;
+}
+.link-desc {
+  font-size: 12px;
+  opacity: 0.72;
+}
+.link-card img {
+  width: clamp(52px, 17vw, 80px);
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 9px;
+}
+.bubble:has(.link-card) {
+  width: 354px;
+}
+@media (max-width: 520px) {
+  .link-card {
+    padding: 10px;
+    gap: 8px;
+  }
+  .link-card img {
+    width: 54px;
+  }
+  .link-title {
+    font-size: 14px;
+  }
+}

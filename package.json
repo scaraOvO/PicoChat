@@ -1,6 +1,6 @@
 {
   "name": "picochat",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "",
   "main": "server.mjs",
   "scripts": {
@@ -15,6 +15,9 @@
     "@aws-sdk/client-s3": "^3.1189.0",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
+    "htmlparser2": "^10.1.0",
+    "image-size": "^2.3.0",
+    "ipaddr.js": "^2.5.0",
     "lucide-react": "^1.91.0",
     "mongodb": "^7.10.0",
     "qrcode": "^1.5.4",

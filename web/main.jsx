@@ -2,6 +2,8 @@ import React, { useState as state, useRef, useEffect as effect } from "react";
 import { createRoot } from "react-dom/client";
 import {
   MessageCircle,
+  ArrowUpRight,
+  Globe2,
   Users,
   UserPlus,
   Plus,
@@ -158,6 +160,71 @@ async function api(op, data = {}) {
   const result = await res.json();
   if (!res.ok) throw Error(result.error);
   return result;
+}
+function LinkCard({ link, room, mid, index }) {
+  const ref = useRef(null);
+  const [card, show] = state({});
+  const target = new URL(link.url);
+  effect(() => {
+    let active = true;
+    const start = () =>
+      api("preview", { room, mid, index })
+        .then((v) => {
+          if (active) show(v);
+        })
+        .catch(() => {});
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((x) => x.isIntersecting)) {
+          observer.disconnect();
+          start();
+        }
+      },
+      { rootMargin: "240px" },
+    );
+    observer.observe(ref.current);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [room, mid, index]);
+  if (!["http:", "https:"].includes(target.protocol)) return null;
+  const img = card.thumbnail;
+  const mime = img?.startsWith("/9j")
+    ? "jpeg"
+    : img?.startsWith("UklG")
+      ? "webp"
+      : "png";
+  return (
+    <a
+      className="link-card"
+      ref={ref}
+      href={target.href}
+      title={target.href}
+      target="_blank"
+      rel="noopener noreferrer"
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      <span className="link-copy">
+        <span className="link-host">
+          <Globe2 size={13} />
+          <b>{target.hostname}</b>
+          <ArrowUpRight size={14} />
+        </span>
+        <b className="link-title">{card.title || target.href}</b>
+        {card.description && card.description !== card.title && (
+          <span className="link-desc">{card.description}</span>
+        )}
+      </span>
+      {img && (
+        <img
+          loading="lazy"
+          src={"data:image/" + mime + ";base64," + img}
+          alt=""
+        />
+      )}
+    </a>
+  );
 }
 function Login() {
   const [reg, set] = state(false),
@@ -1074,8 +1141,17 @@ function App() {
                         🔥 点击查看
                       </button>
                     ) : (
-                      m.text
+                      !m.links?.[0]?.only && m.text
                     )}
+                    {m.links?.map((link, index) => (
+                      <LinkCard
+                        key={link.url}
+                        room={rid}
+                        mid={m._id}
+                        index={index}
+                        link={link}
+                      />
+                    ))}
                     {m.options?.map((o, j) => (
                       <button
                         className={m.votes?.[me.uid] === j ? "chosen" : ""}

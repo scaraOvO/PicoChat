@@ -23,10 +23,13 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.widget.doOnTextChanged
@@ -468,7 +471,11 @@ private fun Bubble(s: Session, r: Json, m: Json, menu: () -> Unit, reveal: (Stri
                         maxLines = 2,
                     )
                 if (m.has("file")) Attachment(s, r, m.obj("file"))
-                Text(m.str("text"))
+                val links = m.items("links")
+                if (links.firstOrNull()?.optBoolean("only") != true) Text(m.str("text"))
+                links.forEachIndexed { index, link ->
+                    LinkCard(s, r.room, m.str("_id"), index, link)
+                }
                 val choices = m.optJSONArray("options")
                 if (choices != null)
                     for (i in 0 until choices.length()) {
@@ -609,5 +616,82 @@ private fun MessageMenu(s: Session, r: Json, m: Json, close: () -> Unit, reply: 
                 }
             }
         } else Text("消息已撤回")
+    }
+}
+
+@Composable
+private fun LinkCard(s: Session, room: String, mid: String, index: Int, link: Json) {
+    val url = link.str("url")
+    val uri = android.net.Uri.parse(url)
+    if (
+        uri.scheme !in listOf("https", "http") ||
+            uri.host != link.str("host") ||
+            uri.userInfo != null
+    ) {
+        Text(url)
+        return
+    }
+    val opener = LocalUriHandler.current
+    var card by remember(mid, url) { mutableStateOf(Json()) }
+    val bytes =
+        remember(card) {
+            card
+                .str("thumbnail")
+                .takeIf { it.isNotEmpty() }
+                ?.let { Base64.decode(it, Base64.DEFAULT) }
+        }
+    LaunchedEffect(mid, url) {
+        try {
+            card = s.api("preview", json("room" to room, "mid" to mid, "index" to index))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            /* Keep the original link when metadata is unavailable. */
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = .52f))
+            .clickable { runCatching { opener.openUri(url) }.onFailure { s.error = "无法打开链接" } }
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    link.str("host"),
+                    Modifier.weight(1f, false),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(Icons.Rounded.OpenInNew, "打开链接", Modifier.padding(start = 4.dp).size(13.dp))
+            }
+            Text(
+                card.str("title").ifBlank { url },
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val desc = card.str("description")
+            if (desc.isNotBlank() && desc != card.str("title"))
+                Text(
+                    desc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+        }
+        if (bytes != null)
+            AsyncImage(
+                bytes,
+                null,
+                Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)),
+                contentScale = ContentScale.Crop,
+            )
     }
 }

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog } = require("electron");
+const { app, BrowserWindow, Menu, dialog, shell } = require("electron");
 const fs = require("node:fs"),
   path = require("node:path");
 async function start() {
@@ -34,7 +34,18 @@ async function start() {
         nodeIntegration: false,
       },
     });
-    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    win.webContents.setWindowOpenHandler(({ url: target }) => {
+      try {
+        const link = new URL(target);
+        if (
+          ["http:", "https:"].includes(link.protocol) &&
+          !link.username &&
+          !link.password
+        )
+          shell.openExternal(link.href).catch(() => {});
+      } catch {}
+      return { action: "deny" };
+    });
     win.webContents.on("will-navigate", (ev, to) => {
       if (new URL(to).origin !== url.origin) ev.preventDefault();
     });

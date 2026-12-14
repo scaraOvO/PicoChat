@@ -1,3 +1,4 @@
+import { linksFor, preview } from "./preview.mjs";
 import { features } from "./features.mjs";
 import express from "express";
 import { rateLimit } from "express-rate-limit";
@@ -551,6 +552,39 @@ const extra = await features({
   verify: async (u, p) =>
     timingSafeEqual(await hash(p, u.salt), u.password.buffer),
 });
+// Keep external I/O outside the ordered chat queue. Only resolve links from visible messages.
+app.post(
+  "/api/preview",
+  rateLimit({
+    windowMs: 60000,
+    limit: 100,
+    message: { error: "预览请求过多" },
+  }),
+  async (req, res) => {
+    const token = req.get("Authorization")?.replace(/^Bearer /, "") || "";
+    const { _id: uid } = await auth(token);
+    const room = str(req.body?.room, 60),
+      mid = str(req.body?.mid, 60),
+      index = req.body?.index ?? 0;
+    check(Number.isInteger(index) && index >= 0 && index < 3);
+    check(
+      await rooms.findOne(
+        { _id: room, members: uid },
+        { projection: { _id: 1 } },
+      ),
+    );
+    const m = await messages.findOne({
+      _id: mid,
+      room,
+      hidden: { $ne: uid },
+      burn: { $ne: true },
+      recalled: { $ne: true },
+    });
+    const link = m && linksFor(m)[index];
+    check(link, "链接不可用", 404);
+    res.json(await preview(link.url));
+  },
+);
 app.post("/api/:op", async (req, res) => {
   const token = req.get("Authorization")?.replace(/^Bearer /, "") || "";
   const result = await ordered(async () =>

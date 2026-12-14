@@ -1,3 +1,4 @@
+import { linksFor } from "./preview.mjs";
 import { notify, ready } from "./notify.mjs";
 import { PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import QRCode from "qrcode";
@@ -109,7 +110,12 @@ export async function features({
         burn: true,
         consumed: !!opened?.includes(uid) || !m.audience?.includes(uid),
       };
-    return { ...rest, star: !!stars?.includes(uid) };
+    const links = linksFor(m);
+    return {
+      ...rest,
+      star: !!stars?.includes(uid),
+      ...(links.length ? { links } : {}),
+    };
   }
   async function typingAllowed(r) {
     if (r.owner) return true;
