@@ -492,6 +492,10 @@ struct Cursor: View {
   }
 }
 struct ChatBubble: View {
+  @State private var showing = false
+  @State private var editing = false
+  @State private var replacement = ""
+  @State private var originalEdit = 0.0
   @Environment(Session.self) var s
   let m: Message, r: Room
   let quote: (Message) -> Void
@@ -531,7 +535,23 @@ struct ChatBubble: View {
             6
           ).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
         }
-        if let file = m.file { MediaView(media: file, room: r.id) }
+        #if os(iOS)
+          if let w = m.widget {
+            WidgetBubble(w: w, m: m, r: r)
+          } else if let file = m.file {
+            MediaView(media: file, room: r.id)
+          }
+          if let secret = m.spoiler {
+            Button {
+              withAnimation { showing.toggle() }
+            } label: {
+              if showing { Text(secret) } else { Label("点击查看剧透", systemImage: "eye.slash") }
+            }.onChange(of: m.edited) { showing = false }
+          }
+          if m.edited != nil { Text("已编辑").font(.caption2).foregroundStyle(.secondary) }
+        #else
+          if let file = m.file { MediaView(media: file, room: r.id) }
+        #endif
         if m.burn == true && m.consumed != true {
           Button("🔥 点击查看") {
             s.run {
@@ -540,7 +560,11 @@ struct ChatBubble: View {
             }
           }
         } else {
-          if m.links?.first?.only != true { Text(m.text) }
+          #if os(iOS)
+            if m.links?.first?.only != true && m.spoiler == nil && m.widget == nil { Text(m.text) }
+          #else
+            if m.links?.first?.only != true { Text(m.text) }
+          #endif
           ForEach(Array((m.links ?? []).enumerated()), id: \.element.url) { i, item in
             MessageCard(item: item, room: r.id, mid: m.id, index: i)
           }
@@ -576,6 +600,18 @@ struct ChatBubble: View {
           if m.burn != true && m.recalled != true { action("react", ["emoji": "👍"]) }
         }
         .contextMenu { menu }
+        #if os(iOS)
+          .sheet(isPresented: $editing) {
+            NavigationStack {
+              TextEditor(text: $replacement).padding().navigationTitle("编辑消息").toolbar {
+                Button("保存") {
+                  action("edit", ["text": replacement, "edited": originalEdit])
+                  editing = false
+                }.disabled(replacement.isEmpty)
+              }
+            }.presentationDetents([.medium, .large])
+          }
+        #endif
       if !mine { Spacer(minLength: 45) }
     }
   }
@@ -587,7 +623,16 @@ struct ChatBubble: View {
             Button(emoji) { action("react", ["emoji": emoji]) }
           }
         }
-        Button("复制", systemImage: "doc.on.doc") { copyText(m.text) }
+        #if os(iOS)
+          if mine && m.file == nil && m.widget == nil && m.pat == nil && m.options == nil {
+            Button("编辑", systemImage: "pencil") {
+              replacement = m.spoiler ?? m.text
+              originalEdit = m.edited ?? 0
+              editing = true
+            }
+          }
+        #endif
+        Button("复制", systemImage: "doc.on.doc") { copyText(m.spoiler ?? m.text) }
         Button("引用", systemImage: "quote.bubble") { quote(m) }
         Button("转发", systemImage: "arrowshape.turn.up.right") { forward(m) }
         Button(m.star == true ? "取消收藏" : "收藏", systemImage: "star") { action("star") }

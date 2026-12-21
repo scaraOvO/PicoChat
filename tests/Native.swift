@@ -37,6 +37,17 @@ import Foundation
     try await a.modify("import", JSONSerialization.jsonObject(with: data) as! [String: Any])
     try await Task.sleep(for: .milliseconds(500))
     precondition(a.rows.last?.text == "SwiftUI")
+    try await a.modify("send", ["room": r.id, "widget": ["kind": "note", "value": "共同"]])
+    try await Task.sleep(for: .milliseconds(600))
+    guard let note = b.rows.last, note.widget?.value == "共同" else {
+      throw Failure(errorDescription: "未收到共写卡片")
+    }
+    _ = try await b.call("widget", ["room": r.id, "mid": note.id, "base": "共同", "value": "共同编辑"])
+    try await Task.sleep(for: .milliseconds(600))
+    precondition(a.rows.last?.widget?.value == "共同编辑")
+    try await a.modify("send", ["room": r.id, "text": "保密", "spoiler": true])
+    try await Task.sleep(for: .milliseconds(600))
+    precondition(b.rows.last?.spoiler == "保密" && b.rows.last?.text == "[剧透]")
     try await a.modify("group", ["title": "私聊设置验证", "members": [b.me.uid]])
     try await Task.sleep(for: .seconds(1))
     let group = a.rooms.first { $0.owner != nil }!

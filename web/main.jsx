@@ -1,3 +1,5 @@
+import { tok, api, upload } from "./api.js";
+import { Card, Cards, Home, Scan, Spoiler } from "./social.jsx";
 import React, { useState as state, useRef, useEffect as effect } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -142,24 +144,6 @@ function Scene() {
       />
     </svg>
   );
-}
-const tok = "pico.token";
-async function api(op, data = {}) {
-  const res = await fetch("/api/" + op, {
-    method: "POST",
-    headers: {
-      Authorization: "Bearer " + localStorage[tok],
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(data),
-  });
-  if (res.status === 401) {
-    localStorage.removeItem(tok);
-    location.reload();
-  }
-  const result = await res.json();
-  if (!res.ok) throw Error(result.error);
-  return result;
 }
 function LinkCard({ link, room, mid, index }) {
   const ref = useRef(null);
@@ -385,20 +369,6 @@ function Attachment({ file, room, sticker = false }) {
     </div>
   );
 }
-function upload(f, sticker = false) {
-  if (!f?.size || f.size > 8388608) throw Error("文件上限 8 MiB");
-  return new Promise((ok, fail) => {
-    const reader = new FileReader();
-    reader.onload = () =>
-      api("upload", {
-        name: f.name,
-        sticker,
-        data: reader.result.split(",")[1],
-      }).then(ok, fail);
-    reader.onerror = fail;
-    reader.readAsDataURL(f);
-  });
-}
 function Once({ text, close }) {
   effect(() => {
     const timer = setTimeout(close, 10000);
@@ -430,6 +400,21 @@ function App() {
     [admin, panel] = state(null),
     [editing, edit] = state(null),
     [emoji, pick] = state(false);
+  const cursor = useRef(),
+    [home, showHome] = state(null);
+  function visit(uid) {
+    run(async () => {
+      showHome(uid === s.me.uid ? s.me : await api("find", { q: String(uid) }));
+      open("个人主页");
+    });
+  }
+  effect(() => {
+    const id = new URLSearchParams(location.search).get("friend");
+    if (s && id) {
+      history.replaceState(null, "", "/");
+      visit(+id);
+    }
+  }, [!!s]);
   const ws = useRef(),
     timers = useRef({}),
     end = useRef(),
@@ -523,6 +508,14 @@ function App() {
       };
       w.onmessage = (e) => {
         let v = JSON.parse(e.data);
+        if (v.type === "widget" && activeRoom.current === v.room)
+          return hist((old) =>
+            old.map((m) =>
+              m._id === v.mid && m.widget?.rev < v.widget.rev
+                ? { ...m, widget: v.widget }
+                : m,
+            ),
+          );
         if (v.type === "refresh") return run(sync);
         if (v.type === "message") {
           if (v.pat) {
@@ -575,7 +568,32 @@ function App() {
     let cancelled = false;
     if (r)
       run(async () => {
-        const h = await api("history", { room: rid });
+        const h = await api("history", { room: rid, since: cursor.current });
+        function apply() {
+          cursor.current = h.version;
+          hist((old) => {
+            if (
+              h.ids?.length === 1 &&
+              h.rows.length === 1 &&
+              h.rows[0].time > (old.at(-1)?.time || 0)
+            )
+              return old.concat(h.rows);
+            const ids = new Set(h.ids),
+              before = new Map(old.map((m) => [m._id, m]));
+            const incoming = h.rows.map((m) =>
+              m.widget?.rev < before.get(m._id)?.widget?.rev
+                ? { ...m, widget: before.get(m._id).widget }
+                : m,
+            );
+            return h.ids
+              ? old
+                  .filter((m) => !ids.has(m._id))
+                  .concat(incoming)
+                  .sort((a, b) => a.time - b.time)
+              : incoming;
+          });
+        }
+        if (h.ids?.length === 0) return;
         if (!cancelled) {
           const next = h.rows.at(-1);
           const preview = document.querySelector(".bubble.preview");
@@ -585,7 +603,7 @@ function App() {
             next?.text === preview.firstChild?.textContent
           ) {
             const before = preview.getBoundingClientRect();
-            hist(h.rows);
+            apply();
             requestAnimationFrame(() => {
               const el = document.getElementById(next._id);
               if (el) {
@@ -603,7 +621,7 @@ function App() {
                 );
               }
             });
-          } else hist(h.rows);
+          } else apply();
         }
       });
     else if (s && rid) go("");
@@ -696,10 +714,15 @@ function App() {
       );
   }
   function go(id) {
+    if (id === rid && id) {
+      open("");
+      return;
+    }
     typing("");
     privacy(false);
     options({});
     search({});
+    cursor.current = undefined;
     hist([]);
     draft("");
     pick(false);
@@ -1123,7 +1146,15 @@ function App() {
                           "原消息不可用"}
                       </blockquote>
                     )}
-                    {m.file && <Attachment file={m.file} room={rid} />}
+                    {m.edited && <small>已编辑</small>}
+                    {m.widget ? (
+                      <Card {...{ m, label, run, visit }} />
+                    ) : m.spoiler ? (
+                      <Spoiler key={m.edited} value={m.spoiler} />
+                    ) : null}
+                    {m.file && !m.widget && (
+                      <Attachment file={m.file} room={rid} />
+                    )}
                     {m.burn && !m.consumed ? (
                       <button
                         onClick={() =>
@@ -1141,7 +1172,7 @@ function App() {
                         🔥 点击查看
                       </button>
                     ) : (
-                      !m.links?.[0]?.only && m.text
+                      !m.widget && !m.spoiler && !m.links?.[0]?.only && m.text
                     )}
                     {m.links?.map((link, index) => (
                       <LinkCard
@@ -1186,7 +1217,7 @@ function App() {
                 .filter((x) => x.room === rid)
                 .map((x) => (
                   <div key={x.id} className="bubble mine">
-                    {x.text}
+                    {x.spoiler ? "[剧透]" : x.text}
                     <small>
                       {x.failed ? (
                         <button
@@ -1207,6 +1238,13 @@ function App() {
                 active.map((v) => (
                   <div key={v.uid} className="bubble preview">
                     {v.text} <span className="cursor">▏</span>
+                    {text.trim() && !secret && !v.committed && (
+                      <small className="together">
+                        {text.trim() === v.text.trim()
+                          ? "♥ 心有灵犀"
+                          : "♡ 默契输入"}
+                      </small>
+                    )}
                   </div>
                 ))}
               <div ref={end} />
@@ -1233,6 +1271,7 @@ function App() {
               )}
               {Object.keys(opts).length > 0 && (
                 <div className="strip">
+                  {opts.spoiler ? "剧透 " : ""}
                   {opts.reply ? "引用 " : ""}
                   {opts.file ? "附件 " : ""}
                   {opts.burn ? "🔥 阅后即焚 " : ""}
@@ -1311,11 +1350,53 @@ function App() {
                 }}
               />
             )}
+            {modal === "个人主页" && home && (
+              <Home
+                p={home}
+                me={me}
+                avatar={avatar}
+                label={(id) => name(user(id))}
+                room={
+                  home.uid !== me.uid &&
+                  rooms.find((x) => !x.title && x.members.includes(home.uid))
+                }
+                add={() => act("request", { uid: home.uid }, "申请已发送")}
+                run={run}
+              />
+            )}
+            {modal === "编辑消息" && (
+              <form
+                onSubmit={form((d) =>
+                  act("message", {
+                    room: focus.room,
+                    mid: focus._id,
+                    cmd: "edit",
+                    text: d.text,
+                    edited: focus.edited,
+                  }),
+                )}
+              >
+                <textarea
+                  name="text"
+                  required
+                  maxLength="4000"
+                  defaultValue={focus.spoiler || focus.text}
+                />
+                <button className="primary">保存</button>
+              </form>
+            )}
             {modal === "消息" && focus && (
               <>
                 <div className="actions">
                   {!focus.burn && !focus.recalled && (
                     <>
+                      {focus.from === me.uid &&
+                        !focus.widget &&
+                        !focus.file &&
+                        !focus.pat &&
+                        !focus.options && (
+                          <button onClick={() => open("编辑消息")}>编辑</button>
+                        )}
                       {["👍", "❤️", "😂", "🎉", "😮", "😢"].map((emoji) => (
                         <button
                           key={emoji}
@@ -1327,7 +1408,9 @@ function App() {
                       <button
                         onClick={() =>
                           run(async () => {
-                            await navigator.clipboard.writeText(focus.text);
+                            await navigator.clipboard.writeText(
+                              focus.spoiler || focus.text,
+                            );
                             open("");
                           })
                         }
@@ -1382,6 +1465,30 @@ function App() {
               ))}
             {modal === "更多功能" && r && (
               <>
+                <Cards
+                  people={[me, ...friends]}
+                  who={who}
+                  run={run}
+                  send={(data) => {
+                    sendData({ ...data, room: rid });
+                    open("");
+                  }}
+                />
+                <button
+                  className="link"
+                  onClick={() => {
+                    options({
+                      ...opts,
+                      spoiler: true,
+                      burn: false,
+                      file: undefined,
+                    });
+                    privacy(true);
+                    open("");
+                  }}
+                >
+                  <EyeOff /> 剧透
+                </button>
                 <div className="actions">
                   <label className="link">
                     图片 / 视频 / 文件
@@ -1391,7 +1498,7 @@ function App() {
                       onChange={(e) =>
                         run(async () => {
                           const file = await upload(e.target.files[0]);
-                          options({ ...opts, file: file.key });
+                          options({ ...opts, file: file.key, spoiler: false });
                           open("");
                           toast(file.name);
                         })
@@ -1400,7 +1507,7 @@ function App() {
                   </label>
                   <button
                     onClick={() => {
-                      options({ ...opts, burn: true });
+                      options({ ...opts, burn: true, spoiler: false });
                       privacy(true);
                       open("");
                     }}
@@ -1502,6 +1609,11 @@ function App() {
             {modal === "会话设置" && r && (
               <>
                 <div className="actions">
+                  {!r.title && (
+                    <button onClick={() => visit(peer(r).uid)}>
+                      个人主页 · 互动统计
+                    </button>
+                  )}
                   {toggle("pin", "置顶")}
                   {toggle("quiet", "免打扰")}
                   {toggle("hidden", "隐藏")}
@@ -1825,6 +1937,7 @@ function App() {
               ))}
             {modal === "添加好友" && (
               <>
+                <Scan {...{ visit, run }} />
                 <form
                   className="line"
                   onSubmit={form(async (d) => find(await api("find", d)))}
@@ -1975,7 +2088,9 @@ function App() {
             )}
             {modal === "个人设置" && (
               <>
-                <div className="line">{who(me)}</div>
+                <button className="line" onClick={() => visit(me.uid)}>
+                  {who(me)} 主页 · 好友码
+                </button>
                 <p>{me.email}</p>
                 <form
                   onSubmit={form(async (d) => {

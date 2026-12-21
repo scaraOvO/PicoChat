@@ -28,6 +28,7 @@ struct Chat: View {
   @State var committing = false
   @State var photo: PhotosPickerItem?
   @State var sticker: PhotosPickerItem?
+  @State var spoiler = false
   @State var picker = false
   @State var scheduled = false
   @State var due = Date().addingTimeInterval(3600)
@@ -248,6 +249,13 @@ struct Chat: View {
               HStack(spacing: 3) {
                 Text(text)
                 Cursor()
+                #if os(iOS)
+                  if !privacy && !draft.isEmpty {
+                    Label(draft == text ? "心有灵犀" : "默契输入", systemImage: "heart.fill").font(
+                      .caption2
+                    ).foregroundStyle(.pink).symbolEffect(.pulse)
+                  }
+                #endif
               }.padding(11).modifier(MessageGlass()).frame(
                 maxWidth: .infinity, alignment: .leading
               ).matchedGeometryEffect(id: "live-\(uid)-\(text)", in: morph, properties: .position)
@@ -266,8 +274,9 @@ struct Chat: View {
   }
   var composer: some View {
     VStack(spacing: 6) {
-      if burn || scheduled || file != nil || quote != nil || !mentions.isEmpty {
+      if spoiler || burn || scheduled || file != nil || quote != nil || !mentions.isEmpty {
         HStack {
+          if spoiler { Label("剧透", systemImage: "eye.slash") }
           if burn { Image(systemName: "flame") }
           if scheduled { Text(due, format: .dateTime) }
           if let file { Text(file.name) }
@@ -298,11 +307,34 @@ struct Chat: View {
       }
       HStack(spacing: 14) {
         Menu {
-          Button("照片或视频", systemImage: "photo") { photos = true }
-          Button("文件", systemImage: "paperclip") { picker = true }
+          #if os(iOS)
+            Button("剧透", systemImage: "eye.slash") {
+              clear()
+              spoiler = true
+              protect()
+            }
+            Button("语音", systemImage: "mic") { sheet = "语音" }
+            Button("实时共写", systemImage: "square.and.pencil") { sheet = "实时共写" }
+            Button("一起听", systemImage: "music.note") { sheet = "一起听" }
+            Button("好友名片", systemImage: "person.crop.rectangle") { sheet = "好友名片" }
+            Menu("聊天小组件", systemImage: "square.grid.2x2") {
+              ForEach(["共享待办", "倒计时", "位置", "天气"], id: \.self) { name in
+                Button(name) { sheet = name }
+              }
+            }
+          #endif
+          Button("照片或视频", systemImage: "photo") {
+            spoiler = false
+            photos = true
+          }
+          Button("文件", systemImage: "paperclip") {
+            spoiler = false
+            picker = true
+          }
           Button("表情包", systemImage: "face.smiling") { sheet = "表情包" }
           Button("定时发送", systemImage: "clock") { sheet = "定时发送" }
           Button("阅后即焚", systemImage: "flame") {
+            spoiler = false
             burn = true
             protect()
           }
@@ -351,6 +383,13 @@ struct Chat: View {
   }
   @ViewBuilder var panel: some View {
     switch sheet {
+    #if os(iOS)
+      case "实时共写", "语音", "一起听", "好友名片", "共享待办", "倒计时", "位置", "天气":
+        CreateWidget(title: sheet) { body in
+          sendBody(body)
+          sheet = ""
+        }
+    #endif
     case "阅后即焚":
       VStack {
         Text(revealed)
@@ -417,6 +456,7 @@ struct Chat: View {
     s.typing("", in: r)
   }
   func clear() {
+    spoiler = false
     burn = false
     scheduled = false
     file = nil
@@ -426,6 +466,7 @@ struct Chat: View {
   func send() {
     guard !muted, !draft.isEmpty || file != nil else { return }
     var body: [String: Any] = ["text": draft]
+    if spoiler { body["spoiler"] = true }
     if burn { body["burn"] = true }
     if scheduled { body["due"] = Int(due.timeIntervalSince1970 * 1000) }
     if let quote { body["reply"] = quote.id }
@@ -467,7 +508,15 @@ struct RoomSettings: View {
     Form {
       ChatOptions(r: r)
       if r.title == nil {
-        PersonRow(p: s.peer(r))
+        #if os(iOS)
+          NavigationLink {
+            SocialHome(p: s.peer(r))
+          } label: {
+            PersonRow(p: s.peer(r))
+          }
+        #else
+          PersonRow(p: s.peer(r))
+        #endif
         Text(s.peer(r).bio)
         HStack {
           TextField("备注", text: $note)

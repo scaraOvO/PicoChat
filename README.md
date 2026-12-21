@@ -6,6 +6,14 @@ PicoChat 是一款支持 Web、Android、iOS、macOS 和 Windows 的即时通讯
 - **群聊**只显示正在输入的成员头像，最多叠放三个。群主和管理员可按权限管理成员。
 - **账号与记录**支持数字 UID、好友审批、头像、签名、徽章和带签名的 JSON 聊天备份。
 
+## Web 和 iOS 新功能
+
+- 点聊天输入栏的加号可发送共写卡片、共享待办、倒计时、位置或天气。共写会自动保存，支持合并不同位置的修改。若改动重叠，请在卡片内核对并选择版本。每张共写卡片最多 4000 个 UTF-16 单元。位置使用经纬度，网页可授权定位。天气是手动填写的即时分享。
+- 选择剧透后再打字，本次文字不参与私聊实时预览。点击气泡即可揭示。剧透只遮挡界面，服务端、接收方和聊天备份仍有正文。长按自己发送的文字或使用消息菜单可编辑。双方同时开启打字机并输入时显示默契提示，内容一致时显示心有灵犀。
+- 语音最长两分钟，可试听后发送。网页麦克风需要 HTTPS 或本机环境。一起听支持上传不超过 8 MiB 的 MP3、M4A、WAV 文件。双方主动加入后，共享播放、暂停和进度。网络延迟、设备时钟和浏览器播放许可可能影响同步。
+- 在个人主页展示好友码，在添加好友页选取二维码图片。聊天中可以发送自己或好友的名片，添加仍需审批。从私聊设置进入好友主页查看双方消息、语音、回应和聊天日数。
+- 服务端保持单实例运行。首次打开会话时载入历史，后续刷新通过版本标识只读取变化的消息。服务重启或错过超过变更窗口的更新时自动重新加载。无需迁移 MongoDB。旧客户端只能看到部分新卡片的摘要。
+
 ## 链接卡片
 
 v0.3 在 Web、Windows、macOS、iOS 和 Android 的聊天中显示链接卡片。发送 HTTP 或 HTTPS 链接即可使用，单条消息最多预览三个不同的地址。也支持以 www. 开头的链接和 GitHub、X、YouTube、Bilibili、b23.tv 等常用域名的无协议分享链接。
@@ -148,6 +156,8 @@ COMPOSE_FILE=compose.yaml:compose.production.yaml:compose.apns.yaml ./deploy.sh
 PORT=18787 docker compose -p picoqa up -d --build --wait
 npm test
 node tests/pro.mjs
+node tests/social.mjs
+node tests/social-web.mjs
 node ui-test.mjs
 node tests/chat.mjs
 swiftc Session.swift tests/Native.swift -o /tmp/pico-native-test

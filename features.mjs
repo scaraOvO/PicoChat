@@ -1,3 +1,4 @@
+import { changed, stream, createCard, updateCard } from "./social.mjs";
 import { linksFor } from "./preview.mjs";
 import { notify, ready } from "./notify.mjs";
 import { PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
@@ -63,7 +64,8 @@ export async function features({
       }),
       r.owner
         ? []
-        : messages
+        : (stream(rid).days ??
+          messages
             .aggregate([
               {
                 $match: {
@@ -80,8 +82,13 @@ export async function features({
                 },
               },
             ])
-            .toArray(),
+            .toArray()
+            .then((rows) => ({
+              length: rows.length,
+              latest: rows.reduce((max, row) => Math.max(max, row._id), -1),
+            }))),
     ]);
+    if (!r.owner) stream(rid).days = days;
     const { log, invite, waiting, ...safe } = r;
     return {
       ...safe,
@@ -151,6 +158,15 @@ export async function features({
     );
     msg.time = Math.max(clock(), (last?.time || 0) + 1);
     await messages.insertOne(msg);
+    changed(r._id, msg._id);
+    const cache = stream(r._id);
+    if (cache.days) {
+      const today = Math.floor((msg.time + 28800000) / day);
+      if (today !== cache.days.latest) {
+        cache.days.length++;
+        cache.days.latest = today;
+      }
+    }
     const others = await users
       .find({ _id: { $in: r.members, $ne: uid }, banned: { $ne: true } })
       .toArray();
@@ -250,6 +266,12 @@ export async function features({
           s.close(4001);
     };
     switch (op) {
+      case "friendQR": {
+        const base = str(b.base, 256);
+        check(/^https?:\/\/[a-zA-Z0-9.\-:\[\]]+$/.test(base));
+        const url = base + "/?friend=" + uid;
+        return { url, qr: await QRCode.toDataURL(url, { width: 320 }) };
+      }
       case "devices":
         return {
           devices: (
@@ -350,6 +372,18 @@ export async function features({
                 : "video/mp4";
         } else if (buf.subarray(0, 4).toString("hex") === "1a45dfa3")
           mime = "video/webm";
+        if (
+          buf.toString("ascii", 0, 4) === "RIFF" &&
+          buf.toString("ascii", 8, 12) === "WAVE"
+        )
+          mime = "audio/wav";
+        else if (
+          buf.toString("ascii", 0, 3) === "ID3" ||
+          (buf[0] === 255 && (buf[1] & 224) === 224)
+        )
+          mime = "audio/mpeg";
+        else if (mime === "video/mp4" && /\.m4a$/i.test(name))
+          mime = "audio/mp4";
         check(![".", ".."].includes(name));
         const file = { key, name, mime, size: buf.length };
         const used = await assets
@@ -426,14 +460,16 @@ export async function features({
             }),
           );
         }
-        const obj = await store.send(
-          new GetObjectCommand({ Bucket, Key: "files/" + key }),
-        );
-        return {
-          ...asset.file,
-          data: Buffer.from(await obj.Body.transformToByteArray()).toString(
-            "base64",
-          ),
+        return async () => {
+          const obj = await store.send(
+            new GetObjectCommand({ Bucket, Key: "files/" + key }),
+          );
+          return {
+            ...asset.file,
+            data: Buffer.from(await obj.Body.transformToByteArray()).toString(
+              "base64",
+            ),
+          };
         };
       }
     }
@@ -453,6 +489,46 @@ export async function features({
       return m;
     };
     switch (op) {
+      case "stats": {
+        const counts = await messages
+          .aggregate([
+            {
+              $match: {
+                ...visible(uid, rid),
+                recalled: { $ne: true },
+                time: { $gte: r.created },
+              },
+            },
+            {
+              $group: {
+                _id: "$from",
+                count: { $sum: 1 },
+                voice: {
+                  $sum: { $cond: [{ $eq: ["$widget.kind", "voice"] }, 1, 0] },
+                },
+                reactions: {
+                  $sum: {
+                    $size: { $objectToArray: { $ifNull: ["$reactions", {}] } },
+                  },
+                },
+              },
+            },
+          ])
+          .toArray();
+        return { counts };
+      }
+      case "widget": {
+        check(canSpeak(r, uid), "你已被禁言");
+        const m = await get(b.mid),
+          widget = updateCard(m.widget, b, uid, check);
+        await messages.updateOne({ _id: m._id }, { $set: { widget } });
+        changed(rid, m._id);
+        push(
+          { type: "widget", room: rid, mid: m._id, widget },
+          r.members.filter((x) => !m.hidden?.includes(x)),
+        );
+        return { widget };
+      }
       case "pref": {
         const fields = {};
         for (const key of [
@@ -516,6 +592,12 @@ export async function features({
           });
           check(original);
           msg.text = original.text;
+          if (original.spoiler) msg.spoiler = original.spoiler;
+          if (original.widget) {
+            msg.widget = original.widget;
+            if (msg.widget.kind === "music")
+              Object.assign(msg.widget, { playing: false, position: 0 });
+          }
           if (original.file) msg.file = original.file;
         }
         if (b.reply) {
@@ -544,7 +626,24 @@ export async function features({
           msg.burn = true;
           msg.opened = [uid];
         }
+        if (b.widget) {
+          check(!b.burn && !b.forward && !b.options && !b.pat);
+          await createCard(msg, b.widget, { rooms, users, str, check });
+        }
         check(msg.text, "消息不能为空");
+        if (b.spoiler) {
+          check(
+            !msg.file &&
+              !msg.burn &&
+              !msg.options &&
+              !msg.widget &&
+              !msg.pat &&
+              !b.forward,
+            "剧透仅支持文字",
+          );
+          msg.spoiler = msg.text;
+          msg.text = "[剧透]";
+        }
         if (b.mentions) {
           check(
             r.owner &&
@@ -578,6 +677,28 @@ export async function features({
       case "message": {
         const m = await get(b.mid),
           filter = { _id: m._id };
+        changed(rid, m._id, cmd === "recall");
+        if (cmd === "edit") {
+          check(
+            m.from === uid &&
+              canSpeak(r, uid) &&
+              !m.burn &&
+              !m.pat &&
+              !m.options &&
+              !m.widget &&
+              !m.file,
+            "无法编辑该消息",
+          );
+          check((b.edited ?? 0) === (m.edited ?? 0), "消息已变更，请重新编辑");
+          await messages.updateOne(filter, {
+            $set: {
+              [m.spoiler ? "spoiler" : "text"]: str(b.text, 4000),
+              edited: Math.max(clock(), (m.edited || 0) + 1),
+            },
+          });
+          refresh(r.members);
+          return;
+        }
         if (cmd === "open") {
           check(
             m.burn &&

@@ -10,6 +10,7 @@
 		A0000000000000000000000A /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000006 /* App.swift */; };
 		A0000000000000000000000B /* Session.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000007 /* Session.swift */; };
 		A0000000000000000000000C /* Chat.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000008 /* Chat.swift */; };
+		F0000000000000000000000C /* Social.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000008 /* Social.swift */; };
 		B00000000000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000002 /* Assets.xcassets */; };
 D00000000000000000000001 = {isa = PBXBuildFile; fileRef = D00000000000000000000002; };
 /* End PBXBuildFile section */
@@ -18,6 +19,7 @@ D00000000000000000000001 = {isa = PBXBuildFile; fileRef = D000000000000000000000
 		A00000000000000000000006 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
 		A00000000000000000000007 /* Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Session.swift; sourceTree = "<group>"; };
 		A00000000000000000000008 /* Chat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Chat.swift; sourceTree = "<group>"; };
+		F00000000000000000000008 /* Social.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Social.swift; sourceTree = "<group>"; };
 		A00000000000000000000009 /* PicoChat.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = PicoChat.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B00000000000000000000002 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C00000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
@@ -44,6 +46,7 @@ D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourceco
 				A00000000000000000000006 /* App.swift */,
 				A00000000000000000000007 /* Session.swift */,
 				A00000000000000000000008 /* Chat.swift */,
+				F00000000000000000000008 /* Social.swift */,
 				A00000000000000000000004 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -121,6 +124,7 @@ D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourceco
 				A0000000000000000000000A /* App.swift in Sources */,
 				A0000000000000000000000B /* Session.swift in Sources */,
 				A0000000000000000000000C /* Chat.swift in Sources */,
+				F0000000000000000000000C /* Social.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -148,6 +152,7 @@ D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourceco
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接本地 PicoChat 服务";
+    INFOPLIST_KEY_NSMicrophoneUsageDescription = "录制聊天语音，确认后发送";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -172,6 +177,7 @@ D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourceco
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接本地 PicoChat 服务";
+    INFOPLIST_KEY_NSMicrophoneUsageDescription = "录制聊天语音，确认后发送";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;

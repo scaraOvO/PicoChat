@@ -578,6 +578,12 @@ struct Contacts: View {
         HStack {
           TextField("用户名 / UID", text: $query).onSubmit(find)
           Icon("magnifyingglass", "搜索", find)
+          #if os(iOS)
+            FriendScan {
+              query = $0
+              find()
+            }
+          #endif
         }
         if let p = found {
           HStack {
@@ -631,6 +637,9 @@ struct Profile: View {
         }
       #endif
       Section("个人资料") {
+        #if os(iOS)
+          NavigationLink("个人主页 · 好友码") { SocialHome(p: s.me) }
+        #endif
         PersonRow(p: s.me)
         Text(s.me.email ?? "").foregroundStyle(.secondary)
         PhotosPicker(selection: $pic, matching: .images) {

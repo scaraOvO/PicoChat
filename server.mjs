@@ -1,3 +1,4 @@
+import { changed, history } from "./social.mjs";
 import { linksFor, preview } from "./preview.mjs";
 import { features } from "./features.mjs";
 import express from "express";
@@ -436,20 +437,16 @@ async function action(op, b, u, token) {
         }
       }
       if (changes) await rooms.updateOne({ _id: rid }, changes);
-      else await rooms.deleteOne({ _id: rid });
+      else {
+        await rooms.deleteOne({ _id: rid });
+        changed(rid);
+      }
       refresh(r.members.concat(Number.isSafeInteger(t) ? [t] : []));
       return;
     }
     case "history": {
       await room();
-      const rows = await messages
-        .find(
-          { room: rid, hidden: { $ne: uid } },
-          { projection: { hidden: 0 } },
-        )
-        .sort({ time: 1 })
-        .toArray();
-      return { rows: rows.map((m) => extra.redact(m, uid)) };
+      return history(messages, rid, uid, b, extra.redact);
     }
     case "export": {
       const ids = (await rooms.find({ members: uid }).toArray()).map(
@@ -466,6 +463,7 @@ async function action(op, b, u, token) {
     }
     case "clear":
       await room();
+      changed(rid);
       await messages.updateMany({ room: rid }, { $addToSet: { hidden: uid } });
       refresh([uid]);
       return;
@@ -480,6 +478,7 @@ async function action(op, b, u, token) {
       let count = 0;
       for (const m of b.data.rows)
         if (ids.includes(m.room)) {
+          changed(m.room);
           const result = await messages.updateOne(
             { _id: m._id },
             { $setOnInsert: m, $pull: { hidden: uid } },
@@ -585,11 +584,24 @@ app.post(
     res.json(await preview(link.url));
   },
 );
+// Keep at most two full audio/file buffers in progress on small servers.
+const downloads = [Promise.resolve(), Promise.resolve()];
+let slot = 0;
+function download(job, res) {
+  const i = slot++ % downloads.length;
+  const done = downloads[i].then(async () => {
+    if (!res.destroyed) res.json(await job());
+  });
+  downloads[i] = done.catch(() => {});
+  return done;
+}
 app.post("/api/:op", async (req, res) => {
   const token = req.get("Authorization")?.replace(/^Bearer /, "") || "";
   const result = await ordered(async () =>
     action(req.params.op, req.body, await auth(token), token),
   );
+  // Authorization runs in order. Object storage reads can finish independently.
+  if (typeof result === "function") return download(result, res);
   res.json(result ?? { ok: true });
 });
 app.use((e, req, res, next) => {

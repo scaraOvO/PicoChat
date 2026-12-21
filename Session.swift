@@ -61,7 +61,13 @@ struct Snapshot: Decodable { let me: Person, people: [Person], requests: [Int], 
 struct MessageLink: Decodable {
   let url: String, host: String, only: Bool
 }
+struct ChatWidget: Decodable {
+  let kind: String, rev: Int
+  var value: String?, title: String?, items: [String]?, done: [Int]?, uid: Int?, editor: Int?,
+    lat: Double?, lon: Double?, end: Double?, position: Double?, stamp: Double?, playing: Bool?
+}
 struct Message: Decodable, Identifiable {
+  var widget: ChatWidget?, spoiler: String?, edited: Double?
   var links: [MessageLink]?
   let _id: String, from: Int, text: String
   var time: Double?, room: String?, file: Media?, reply: String?, burn: Bool?, consumed: Bool?,
@@ -69,8 +75,12 @@ struct Message: Decodable, Identifiable {
     options: [String]?, votes: [String: Int]?, pat: Int?
   var id: String { _id }
 }
-struct History: Decodable { let rows: [Message] }
+struct History: Decodable {
+  let rows: [Message]
+  var version: String?, ids: [String]?
+}
 struct Event: Decodable {
+  var mid: String?, widget: ChatWidget?
   let type: String, room: String?, uid: Int?, text: String?, pat: Int?, committed: String?
 }
 struct Dashboard: Decodable { let people: [Person], groups: Int, messages: Int }
@@ -176,7 +186,8 @@ struct Failure: LocalizedError { var errorDescription: String? }
     UserDefaults.standard.set(enabled, forKey: preferenceKey)
   }
   var snapshot: Snapshot?
-  var selected: String?
+  private var historyToken: String?
+  var selected: String? { didSet { if selected != oldValue { historyToken = nil } } }
   var rows = [Message]()
   var writing = [Int: String]()
   var me: Person { snapshot?.me ?? Person(uid: 0) }
@@ -266,9 +277,37 @@ struct Failure: LocalizedError { var errorDescription: String? }
     }
     if !typewriter || room?.pref?.typing == false { if room?.owner == nil { writing = [:] } }
     if let r = room {
-      let h = try await call("history", ["room": r.id])
+      let h = try await call(
+        "history", ["room": r.id, "since": rows.isEmpty ? "" : historyToken ?? ""])
       if version == v && selected == r.id {
-        rows = try JSONDecoder().decode(History.self, from: h).rows
+        let batch = try JSONDecoder().decode(History.self, from: h)
+        historyToken = batch.version
+        if batch.ids?.isEmpty != true {
+          if batch.ids?.count == 1, batch.rows.count == 1, let next = batch.rows.first,
+            (next.time ?? 0) > (rows.last?.time ?? 0)
+          {
+            rows.append(next)
+          } else {
+            let changed = Set(batch.ids ?? [])
+            let cards = Dictionary(
+              uniqueKeysWithValues: rows.compactMap { m in m.widget.map { (m.id, $0) } })
+            let incoming = batch.rows.map { item in
+              var m = item
+              if let card = m.widget, let latest = cards[m.id],
+                latest.rev > card.rev
+              {
+                m.widget = latest
+              }
+              return m
+            }
+            rows =
+              batch.ids == nil
+              ? incoming
+              : (rows.filter { !changed.contains($0.id) } + incoming).sorted {
+                ($0.time ?? 0) < ($1.time ?? 0)
+              }
+          }
+        }
         for (uid, mid) in committed where rows.contains(where: { $0.id == mid }) {
           writing[uid] = nil
           committed[uid] = nil
@@ -296,7 +335,12 @@ struct Failure: LocalizedError { var errorDescription: String? }
             guard case .string(let text) = msg, !Task.isCancelled else { continue }
             connected = true
             let ev = try JSONDecoder().decode(Event.self, from: Data(text.utf8))
-            if ev.type == "message" {
+            if ev.type == "widget", ev.room == selected, let widget = ev.widget,
+              let i = rows.firstIndex(where: { $0.id == ev.mid }), let old = rows[i].widget,
+              widget.rev > old.rev
+            {
+              rows[i].widget = widget
+            } else if ev.type == "message" {
               notify(ev)
             } else if ev.type == "refresh" {
               try await refresh()
