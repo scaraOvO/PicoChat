@@ -415,9 +415,15 @@ struct ChatOptions: View {
       v.delegate = v
       v.font = .preferredFont(forTextStyle: .body)
       v.adjustsFontForContentSizeCategory = true
+      v.adjustsFontForContentSizeCategory = true
       v.backgroundColor = .clear
       v.textContainerInset = .init(top: 7, left: 5, bottom: 7, right: 5)
       return v
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView v: Field, context: Context) -> CGSize? {
+      guard !expanded, let w = proposal.width, w > 0 else { return nil }
+      let h = v.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height
+      return CGSize(width: w, height: min(148, max(40, ceil(h))))
     }
     func updateUIView(_ v: Field, context: Context) {
       let focus = expanded && v.parent?.expanded != true
@@ -518,6 +524,7 @@ struct ChatBubble: View {
     return "已发送"
   }
   func action(_ cmd: String, _ extra: [String: Any] = [:]) {
+    PicoFeedback.tap()
     s.run {
       try await s.modify(
         "message", extra.merging(["room": r.id, "mid": m.id, "cmd": cmd]) { _, new in new })
@@ -528,12 +535,18 @@ struct ChatBubble: View {
       if mine {
         Spacer(minLength: 45)
       } else {
-        Avatar(p: s.user(m.from), size: 31).opacity(joined ? 0 : 1).rotationEffect(
-          .degrees(s.shaken == m.from ? 16 : 0)
-        )
-        .scaleEffect(s.shaken == m.from ? 1.16 : 1).animation(
-          .spring(duration: 0.3, bounce: 0.65), value: s.shaken
-        ).onTapGesture(count: 2) { pat(m.from) }.accessibilityLabel("双击拍一拍")
+        #if os(iOS)
+          ProfileAvatar(person: s.user(m.from), size: 31) { pat(m.from) }.opacity(joined ? 0 : 1)
+            .allowsHitTesting(!joined).scaleEffect(s.shaken == m.from ? 1.16 : 1).animation(
+              .spring(duration: 0.25), value: s.shaken)
+        #else
+          Avatar(p: s.user(m.from), size: 31).opacity(joined ? 0 : 1).rotationEffect(
+            .degrees(s.shaken == m.from ? 16 : 0)
+          )
+          .scaleEffect(s.shaken == m.from ? 1.16 : 1).animation(
+            .spring(duration: 0.3, bounce: 0.65), value: s.shaken
+          ).onTapGesture(count: 2) { pat(m.from) }.accessibilityLabel("双击拍一拍")
+        #endif
       }
       VStack(alignment: .leading, spacing: 5) {
         if r.owner != nil && !mine && !joined {
@@ -608,11 +621,27 @@ struct ChatBubble: View {
           Text(Date(timeIntervalSince1970: (m.time ?? 0) / 1000), style: .time)
           if mine { Text(receipt) }
         }.font(.caption2).foregroundStyle(.secondary)
-      }.padding(11).modifier(MessageGlass(outgoing: mine))
+      }.padding(11).modifier(MessageGlass(outgoing: mine, backdrop: r.pref?.background))
         .contentShape(Rectangle()).onTapGesture(count: 2) {
           if m.burn != true && m.recalled != true { action("react", ["emoji": "👍"]) }
         }
-        .contextMenu { menu }
+        #if os(iOS)
+          .contextMenu {
+            menu
+          } preview: {
+            VStack(alignment: .leading, spacing: 8) {
+              Text(s.label(s.user(m.from))).font(.caption.bold()).foregroundStyle(.secondary)
+              if let file = m.file, m.box == nil, file.mime.hasPrefix("image/") {
+                MediaView(media: file, room: r.id)
+              }
+              Text(m.text).lineLimit(10)
+            }.padding(18).frame(maxWidth: 320, alignment: .leading).modifier(
+              MessageGlass(outgoing: mine, backdrop: r.pref?.background)
+            ).onAppear { PicoFeedback.tap() }
+          }
+        #else
+          .contextMenu { menu }
+        #endif
         #if os(iOS)
           .sheet(isPresented: $editing) {
             NavigationStack {
@@ -635,7 +664,7 @@ struct ChatBubble: View {
           ForEach(["👍", "❤️", "😂", "🎉", "😮"], id: \.self) { emoji in
             Button(emoji) { action("react", ["emoji": emoji]) }
           }
-        }
+        }.controlGroupStyle(.compactMenu)
         #if os(iOS)
           if mine && m.box == nil && m.file == nil && m.widget == nil && m.pat == nil
             && m.options == nil

@@ -6,6 +6,13 @@ PicoChat 是一款支持 Web、Android、iOS、macOS 和 Windows 的即时通讯
 - **群聊**只显示正在输入的成员头像，最多叠放三个。群主和管理员可按权限管理成员。
 - **账号与记录**支持数字 UID、好友审批、头像、签名、徽章和带签名的 JSON 聊天备份。
 
+## 界面和操作
+
+- 网页个人设置可选浅色、深色或跟随系统，支持安装到桌面。浏览器未提供安装弹窗时，可从浏览器菜单添加。标签页标题显示未读数，不计入免打扰或隐藏会话。
+- 桌面网页拖动会话列表右边缘调节宽度，双击恢复默认值。点击私聊顶部姓名打开资料抽屉。悬停消息可引用、点赞或收藏。拖入文件或粘贴截图后先预览，确认发送后才上传。
+- 网页按 Ctrl + K 搜索会话，Ctrl + Shift + F 查找聊天记录，Ctrl + / 查看快捷键，Esc 关闭当前面板。Mac 使用 ⌘ 替代 Ctrl。
+- iOS 的输入框自动增高，展开可全屏编辑。拖动消息列表可收起键盘。单击聊天头像查看主页，双击拍一拍。长按气泡可查看预览和表情快捷栏。iOS 26 使用原生 Liquid Glass，早期系统使用材料背景。
+
 ## Web 和 iOS 聊天与隐私
 
 - 同一人两分钟内的消息紧凑排列。横滑普通消息可引用回复。点聊天加号里的「碰一碰」，双方按住并移动光点，重合时会出现动画。触感反馈取决于设备支持。光点只在当前私聊实时转发。
@@ -173,6 +180,7 @@ node tests/pro.mjs
 node tests/social.mjs
 node tests/social-web.mjs
 node tests/next.mjs
+node tests/desktop.mjs
 node ui-test.mjs
 node tests/chat.mjs
 swiftc Session.swift tests/Native.swift -o /tmp/pico-native-test

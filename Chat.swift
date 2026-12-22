@@ -65,7 +65,7 @@ struct Chat: View {
         if let text = r.announcement, !text.isEmpty {
           Label(text, systemImage: "megaphone").font(.caption).lineLimit(3).padding(6)
         }
-        timeline
+        timeline.transition(.opacity.combined(with: .move(edge: .top)))
         if r.owner != nil && !writers.isEmpty {
           HStack {
             HStack(spacing: -7) {
@@ -81,15 +81,24 @@ struct Chat: View {
       composer
     }.background(Color(pico: r.pref?.background).opacity(0.35))
       .navigationTitle(s.title(r))
+      #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+      #endif
       .animation(.easeInOut(duration: 0.22), value: privacy)
       .toolbar {
         ToolbarItem(placement: .principal) {
           HStack(spacing: 8) {
             if r.owner == nil {
-              Avatar(p: s.peer(r), size: 23).rotationEffect(.degrees(s.shaken == nil ? 0 : 18))
-                .animation(.spring(duration: 0.25, bounce: 0.7), value: s.shaken).onTapGesture(
-                  count: 2
-                ) { sendBody(["pat": s.peer(r).uid]) }
+              #if os(iOS)
+                ProfileAvatar(person: s.peer(r), size: 28) { sendBody(["pat": s.peer(r).uid]) }
+                  .rotationEffect(.degrees(s.shaken == nil ? 0 : 18)).animation(
+                    .spring(duration: 0.25), value: s.shaken)
+              #else
+                Avatar(p: s.peer(r), size: 23).rotationEffect(.degrees(s.shaken == nil ? 0 : 18))
+                  .animation(.spring(duration: 0.25, bounce: 0.7), value: s.shaken).onTapGesture(
+                    count: 2
+                  ) { sendBody(["pat": s.peer(r).uid]) }
+              #endif
             }
             VStack(alignment: .leading, spacing: 1) {
               HStack(spacing: 4) {
@@ -312,6 +321,7 @@ struct Chat: View {
             .easeInOut(duration: 0.22), value: writers)
         }
         #if os(iOS)
+          .scrollDismissesKeyboard(.interactively)
           .background(
             Color.clear.contentShape(Rectangle()).onLongPressGesture {
               if r.owner == nil { sheet = "碰一碰" }
@@ -350,7 +360,12 @@ struct Chat: View {
             }
           }
         )
-        .frame(minHeight: 40, maxHeight: expanded ? .infinity : 48)
+        #if os(iOS)
+          .frame(minHeight: 40, maxHeight: expanded ? .infinity : nil)
+          .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: draft)
+        #else
+          .frame(minHeight: 40, maxHeight: expanded ? .infinity : 48)
+        #endif
         .overlay(alignment: .topLeading) {
           if draft.isEmpty {
             Text(muted ? "已禁言" : privacy ? "隐私输入" : "消息")
@@ -434,7 +449,7 @@ struct Chat: View {
       .modifier(MessageGlass(radius: 25)).padding(12)
   }
   func toggleEditor() {
-    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+    withAnimation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.06)) {
       expanded.toggle()
       #if os(macOS)
         if expanded {

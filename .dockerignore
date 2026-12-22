@@ -9,3 +9,5 @@
 !preview.mjs
 !social.mjs
 !public/sw.js
+!public/pico*.png
+!public/manifest.webmanifest

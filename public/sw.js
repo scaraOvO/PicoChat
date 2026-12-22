@@ -1,5 +1,13 @@
 const version = "pico-shell-4";
-const files = ["/", "/app.js", "/app.css", "/icon.png"];
+const files = [
+  "/",
+  "/app.js",
+  "/app.css",
+  "/icon.png",
+  "/manifest.webmanifest",
+  "/pico192.png",
+  "/pico512.png",
+];
 self.addEventListener("install", (e) =>
   e.waitUntil(
     caches

@@ -1,9 +1,13 @@
+import { Appearance, Divider, Keys, Files } from "./desktop.jsx";
 import { cache, Gate, LockSettings, Secret, Touch, swipe } from "./next.jsx";
 import { tok, api, upload } from "./api.js";
 import { Card, Cards, Home, Scan, Spoiler } from "./social.jsx";
 import React, { useState as state, useRef, useEffect as effect } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  Reply,
+  ThumbsUp,
+  Star,
   MessageCircle,
   ArrowUpRight,
   Globe2,
@@ -387,6 +391,20 @@ function Once({ text, close }) {
   );
 }
 function App() {
+  const [files, stage] = state([]),
+    [dragging, drag] = state(false);
+  const photoTimer = useRef();
+  effect(() => () => clearTimeout(photoTimer.current), []);
+  function chooseFiles(list) {
+    const files = Array.from(list);
+    if (!files.length) return;
+    if (files.some((f) => !f.size || f.size > 8388608))
+      return toast("每个附件需大于 0 且不超过 8 MiB");
+    if (text) privacy(true);
+    stage(files);
+    open("发送附件");
+  }
+
   const [morePages, pages] = state(false),
     [offline, offlineSet] = state(false),
     [gallery, album] = state([]),
@@ -469,6 +487,7 @@ function App() {
     activeRoom = useRef("");
   activeRoom.current = rid;
   effect(() => {
+    if (modal !== "发送附件" && files.length) stage([]);
     if (modal !== "阅后即焚" && tools.text) extra({});
   }, [modal]);
   const [invitation, invite] = state(
@@ -693,6 +712,70 @@ function App() {
         if (x && activeRoom.current === rid && !cursor.current) hist(x);
       });
   }, [rid]);
+  effect(() => {
+    function keys(e) {
+      if (!s || e.isComposing) return;
+      if (e.key === "Escape") {
+        if (modal) open("");
+        else if (emoji) pick(false);
+        else if (filter.show) search({});
+        else if (r) go("");
+        return;
+      }
+      if (modal || !(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "k") {
+        e.preventDefault();
+        if (innerWidth <= 800) go("");
+        requestAnimationFrame(() =>
+          document.querySelector("aside .search input")?.focus(),
+        );
+      } else if (k === "/") {
+        e.preventDefault();
+        open("键盘快捷键");
+      } else if (e.shiftKey && k === "f" && r) {
+        e.preventDefault();
+        cursor.current = undefined;
+        search({ show: true });
+        requestAnimationFrame(() =>
+          document.querySelector(".filters input")?.focus(),
+        );
+      } else if (e.shiftKey && k === "i" && r) {
+        e.preventDefault();
+        if (r.title) open("会话设置");
+        else visit(peer(r).uid);
+      } else if (e.shiftKey && k === "a") {
+        e.preventDefault();
+        find(null);
+        open("添加好友");
+      }
+    }
+    function paste(e) {
+      if (
+        !r ||
+        modal ||
+        locked ||
+        !e.clipboardData?.files.length ||
+        e.target.closest("textarea,.mini")
+      )
+        return;
+      e.preventDefault();
+      chooseFiles(e.clipboardData.files);
+    }
+    function preventFileNavigation(e) {
+      if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+    }
+    window.addEventListener("dragover", preventFileNavigation);
+    window.addEventListener("drop", preventFileNavigation);
+    window.addEventListener("keydown", keys);
+    window.addEventListener("paste", paste);
+    return () => {
+      window.removeEventListener("dragover", preventFileNavigation);
+      window.removeEventListener("drop", preventFileNavigation);
+      window.removeEventListener("keydown", keys);
+      window.removeEventListener("paste", paste);
+    };
+  });
   if (!s)
     return (
       <main>
@@ -785,6 +868,8 @@ function App() {
       open("");
       return;
     }
+    clearTimeout(photoTimer.current);
+    drag(false);
     typing("");
     privacy(false);
     options({});
@@ -1086,7 +1171,26 @@ function App() {
           </center>
         )}
       </aside>
-      <section className="chat" key={rid}>
+      <Divider />
+      <section
+        className={"chat " + (dragging ? "dragging" : "")}
+        key={rid}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          if (r && !locked && !modal) drag(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) drag(false);
+        }}
+        onDrop={(e) => {
+          drag(false);
+          if (e.dataTransfer.files.length) {
+            e.preventDefault();
+            if (r && !modal && !locked) chooseFiles(e.dataTransfer.files);
+          }
+        }}
+      >
         {!r ? (
           <div className="empty">
             <Logo />
@@ -1097,9 +1201,17 @@ function App() {
               {btn(ChevronLeft, "返回", () => go(""))}
               <span
                 className={shake ? "shake" : ""}
-                onDoubleClick={() =>
-                  !r.title && sendData({ room: rid, pat: peer(r).uid })
-                }
+                onClick={() => {
+                  if (!r.title)
+                    photoTimer.current = setTimeout(
+                      () => visit(peer(r).uid),
+                      300,
+                    );
+                }}
+                onDoubleClick={() => {
+                  clearTimeout(photoTimer.current);
+                  if (!r.title) sendData({ room: rid, pat: peer(r).uid });
+                }}
               >
                 {r.avatar ? (
                   <span className="avatar">
@@ -1109,7 +1221,13 @@ function App() {
                   avatar(peer(r), r.title)
                 )}
               </span>
-              <div className="grow">
+              <button
+                className="grow details"
+                title={r.title ? "群资料" : "好友资料"}
+                onClick={() =>
+                  r.title ? open("会话设置") : visit(peer(r).uid)
+                }
+              >
                 <b>
                   {title(r)} <em>{!r.title && peer(r).badge}</em>
                 </b>
@@ -1119,7 +1237,7 @@ function App() {
                     <span title="双方打字机已开启"> · ◉</span>
                   )}
                 </small>
-              </div>
+              </button>
               {btn(
                 Search,
                 "查找记录",
@@ -1303,6 +1421,30 @@ function App() {
                         }
                       </button>
                     ))}
+                    {!m.burn && !m.recalled && (
+                      <div
+                        className="quick"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                      >
+                        {btn(Reply, "引用回复", () => {
+                          options({ ...opts, reply: m._id });
+                          document.querySelector("footer input")?.focus();
+                        })}
+                        {btn(
+                          ThumbsUp,
+                          "点赞",
+                          () => msg("react", m, { emoji: "👍" }),
+                          m.reactions?.[me.uid] === "👍",
+                        )}
+                        {btn(
+                          Star,
+                          m.star ? "取消收藏" : "收藏",
+                          () => msg("star", m),
+                          m.star,
+                        )}
+                      </div>
+                    )}
                     <time>
                       {m.star ? "★ " : ""}
                       {time(m.time)} {receipt(m)}
@@ -1406,8 +1548,12 @@ function App() {
                     if (text && !secret && e.target.value === text)
                       typing(text, e.target.selectionStart);
                   }}
-                  onPaste={() => privacy(true)}
-                  onDrop={() => privacy(true)}
+                  onPaste={(e) => {
+                    if (!e.clipboardData?.files.length) privacy(true);
+                  }}
+                  onDrop={(e) => {
+                    if (!e.dataTransfer.files.length) privacy(true);
+                  }}
                   onChange={(e) => {
                     if (e.nativeEvent.inputType?.includes("Paste"))
                       privacy(true);
@@ -1442,7 +1588,10 @@ function App() {
       </section>
       {modal && (
         <div
-          className="veil"
+          className={
+            "veil " +
+            (modal === "个人主页" && home?.uid !== me.uid ? "drawer" : "")
+          }
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) open("");
           }}
@@ -1452,6 +1601,21 @@ function App() {
               <h2>{modal}</h2>
               {btn(X, "关闭", () => open(""))}
             </header>
+            {modal === "发送附件" && (
+              <Files
+                files={files}
+                send={sendData}
+                room={rid}
+                close={() => open("")}
+              />
+            )}
+            {modal === "键盘快捷键" && <Keys />}
+            {modal === "安装 PicoChat" && (
+              <p>
+                在浏览器菜单中选择「安装应用」。Safari
+                可通过分享菜单添加到主屏幕或程序坞。
+              </p>
+            )}
             {modal === "阅后即焚" && (
               <Once
                 text={tools.text}
@@ -1986,6 +2150,7 @@ function App() {
             )}
             {modal === "个人设置" && (
               <>
+                <Appearance open={open} />
                 <button className="link" onClick={() => open("应用锁")}>
                   应用锁
                 </button>

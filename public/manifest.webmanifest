@@ -1,0 +1,12 @@
+{
+"name":"PicoChat",
+"short_name":"PicoChat",
+"lang":"zh-CN",
+"id":"/",
+"start_url":"/",
+"scope":"/",
+"display":"standalone",
+"theme_color":"#087f70",
+"background_color":"#eff5f4",
+"icons":[{"src":"/pico192.png","sizes":"192x192","type":"image/png"},{"src":"/pico512.png","sizes":"512x512","type":"image/png"}]
+}

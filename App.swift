@@ -101,8 +101,13 @@ struct Icon: View {
     self.action = action
   }
   var body: some View {
-    Button(action: action) { Image(systemName: symbol).frame(minWidth: 24, minHeight: 24) }
-      .accessibilityLabel(title).help(title).buttonStyle(.borderless)
+    Button {
+      PicoFeedback.tap()
+      action()
+    } label: {
+      Image(systemName: symbol).frame(minWidth: 24, minHeight: 24)
+    }
+    .accessibilityLabel(title).help(title).buttonStyle(.borderless)
   }
 }
 struct Avatar: View {
@@ -361,14 +366,12 @@ struct Root: View {
   #endif
   @ViewBuilder private var home: some View {
     #if os(iOS)
-      TabView(selection: $tab) {
-        stack(false).tabItem {
-          Image(systemName: "bubble.left.and.bubble.right").accessibilityLabel("消息")
-        }.badge(s.total).tag(0)
-        stack(true).tabItem { Image(systemName: "person.2").accessibilityLabel("好友") }.badge(
-          pending
-        ).tag(1)
-        mePage.tabItem { Image(systemName: "person.crop.circle").accessibilityLabel("我") }.tag(2)
+      Group {
+        if tab == 2 { mePage } else { stack(tab == 1).id(tab) }
+      }.safeAreaInset(edge: .bottom, spacing: 0) {
+        if s.selected == nil {
+          FloatingTabs(selection: $tab, unread: s.total, pending: pending).padding(.bottom, 6)
+        }
       }.onChange(of: tab) { _, _ in
         s.selected = nil
         looking = false
@@ -782,13 +785,116 @@ struct GlassBar: ViewModifier {
 struct MessageGlass: ViewModifier {
   var outgoing = false
   var radius: CGFloat = 18
+  var backdrop: String? = nil
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.accessibilityReduceTransparency) private var reduce
+  private var color: Color {
+    guard let hex = backdrop, let n = Int(hex.dropFirst(), radix: 16) else {
+      return outgoing ? Color.mint.opacity(0.24) : Color.clear
+    }
+    let light = ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) > 128000
+    let weight = light == (scheme == .dark) ? 0.46 : 0.24
+    if outgoing { return (scheme == .dark ? Color.teal : Color.mint).opacity(weight) }
+    return (scheme == .dark ? Color.black : Color.white).opacity(weight)
+  }
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-    let tint = outgoing ? Color.mint.opacity(0.24) : Color.clear
-    if #available(iOS 26, macOS 26, *) {
+    let tint = color
+    if reduce {
+      content.background(tint, in: shape).background(
+        scheme == .dark ? Color.black : Color.white, in: shape)
+    } else if #available(iOS 26, macOS 26, *) {
       content.glassEffect(.regular.tint(tint), in: shape)
     } else {
       content.background(tint, in: shape).background(.regularMaterial, in: shape)
     }
   }
 }
+
+enum PicoFeedback {
+  static func tap() {
+    #if os(iOS)
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    #endif
+  }
+}
+#if os(iOS)
+  struct FloatingTabs: View {
+    @Binding var selection: Int
+    let unread: Int, pending: Int
+    @Namespace private var guide
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    var body: some View {
+      HStack(spacing: 3) {
+        item(0, "bubble.left.and.bubble.right", "消息", unread)
+        item(1, "person.2", "好友", pending)
+        item(2, "person.crop.circle", "我", 0)
+      }.padding(5).modifier(GlassBar()).shadow(color: .black.opacity(0.09), radius: 12, y: 5)
+    }
+    func item(_ id: Int, _ symbol: String, _ label: String, _ count: Int) -> some View {
+      Button {
+        guard selection != id else { return }
+        PicoFeedback.tap()
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.14)) { selection = id }
+      } label: {
+        Image(systemName: symbol).symbolVariant(selection == id ? .fill : .none)
+          .font(.system(size: 21, weight: .medium))
+          .foregroundStyle(selection == id ? Color.teal : Color.secondary)
+          .frame(width: 74, height: 46)
+          .background {
+            if selection == id {
+              Capsule().fill(.teal.opacity(0.16)).matchedGeometryEffect(id: "tab", in: guide)
+            }
+          }
+          .overlay(alignment: .topTrailing) {
+            if count > 0 {
+              Text(count > 99 ? "99+" : String(count)).font(.caption2.bold()).foregroundStyle(
+                .white
+              ).padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18).background(
+                .red, in: Capsule()
+              ).offset(x: -5, y: 1)
+            }
+          }
+          .contentShape(Capsule())
+      }.buttonStyle(.plain).accessibilityLabel(label).accessibilityValue(
+        count > 0 ? String(count) : ""
+      ).accessibilityAddTraits(selection == id ? .isSelected : [])
+    }
+  }
+  struct ProfileAvatar: View {
+    let person: Person
+    let size: CGFloat
+    let pat: () -> Void
+    @Namespace private var source
+    @State private var show = false
+    @Environment(\.accessibilityReduceMotion) var reduce
+    var body: some View {
+      Group {
+        if #available(iOS 18, *), !reduce {
+          avatar.matchedTransitionSource(id: person.uid, in: source).sheet(isPresented: $show) {
+            page.navigationTransition(.zoom(sourceID: person.uid, in: source))
+          }
+        } else {
+          avatar.sheet(isPresented: $show) { page }
+        }
+      }
+    }
+    var avatar: some View {
+      Avatar(p: person, size: size).contentShape(Circle()).onTapGesture(count: 2) {
+        PicoFeedback.tap()
+        pat()
+      }.onTapGesture {
+        PicoFeedback.tap()
+        show = true
+      }.accessibilityLabel(person.nick + " 的主页").accessibilityAddTraits(.isButton)
+        .accessibilityAction { show = true }.accessibilityAction(named: "拍一拍") { pat() }
+    }
+    var page: some View {
+      NavigationStack {
+        SocialHome(p: person).toolbar {
+          ToolbarItem(placement: .confirmationAction) { Button("完成") { show = false } }
+        }
+      }
+    }
+  }
+#endif
