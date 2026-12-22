@@ -17,6 +17,7 @@ struct Chat: View {
   @State private var previousColumns = NavigationSplitViewVisibility.all
   @State private var expanded = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State var caret = 0
   @State var draft = ""
   @State var privacy = false
   @State var burn = false
@@ -91,7 +92,15 @@ struct Chat: View {
                 ) { sendBody(["pat": s.peer(r).uid]) }
             }
             VStack(alignment: .leading, spacing: 1) {
-              Text(s.title(r)).font(.headline).lineLimit(1)
+              HStack(spacing: 4) {
+                Text(s.title(r)).font(.headline).lineLimit(1)
+                #if os(iOS)
+                  if r.shared == true && !privacy {
+                    Image(systemName: "eye.circle.fill").font(.caption).foregroundStyle(.teal)
+                      .accessibilityLabel("双方打字机已开启")
+                  }
+                #endif
+              }
               Text(r.owner == nil ? s.peer(r).status : String(r.members.count) + " 人").font(
                 .caption
               )
@@ -135,13 +144,23 @@ struct Chat: View {
           sheet = ""
         }
       }
+      .onChange(of: photos) { if !photos { s.typing("", in: r) } }
+      .onChange(of: filtering) {
+        if filtering {
+          s.run { while s.hasMore && !s.loadingOlder && s.selected == r.id { try await s.older() } }
+        }
+      }
       .onChange(of: draft) { _, v in
         if committing && v.isEmpty {
           committing = false
           return
         }
         committing = false
-        if !privacy || r.owner != nil { s.typing(v, in: r) }
+        if r.owner == nil && sensitive(v) {
+          protect()
+          return
+        }
+        if !privacy || r.owner != nil { s.typing(v, in: r, position: caret == 0 ? nil : caret) }
       }
       .onDisappear {
         if expanded { toggleEditor() }
@@ -207,9 +226,22 @@ struct Chat: View {
         }
         ScrollView {
           LazyVStack(spacing: 10) {
-            ForEach(filtered) { m in
+            if s.hasMore {
+              Button("更早消息") {
+                let anchor = s.rows.first?.id
+                s.run {
+                  try await s.older()
+                  if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+                }
+              }
+            }
+            let list = filtered
+            ForEach(Array(list.enumerated()), id: \.element.id) { i, m in
+              let joined =
+                i > 0 && list[i - 1].from == m.from
+                && (m.time ?? 0) - (list[i - 1].time ?? 0) < 120000
               ChatBubble(
-                m: m, r: r, quote: { quote = $0 },
+                m: m, r: r, joined: joined, quote: { quote = $0 },
                 forward: {
                   forwarded = $0
                   sheet = "转发"
@@ -217,8 +249,16 @@ struct Chat: View {
                 open: {
                   revealed = $0
                   sheet = "阅后即焚"
-                }, pat: { sendBody(["pat": $0]) }
+                }, pat: { sendBody(["pat": $0]) },
+                secretChat: {
+                  s.typing("", in: r)
+                  sheet = "密聊"
+                }
               )
+              .padding(.top, joined ? -7 : 0)
+              #if os(iOS)
+                .modifier(ReplySwipe(enabled: m.burn != true && m.recalled != true) { quote = m })
+              #endif
               .matchedGeometryEffect(
                 id: (m.id == s.rows.last?.id && m.from != s.me.uid && r.owner == nil
                   && writers.isEmpty) ? "live-\(m.from)-\(m.text)" : m.id, in: morph,
@@ -226,7 +266,8 @@ struct Chat: View {
               )
               .id(m.id).transition(
                 .asymmetric(
-                  insertion: .opacity.combined(with: .scale(scale: 0.97, anchor: .bottomLeading)),
+                  insertion: .opacity.combined(with: .offset(y: 18)).combined(
+                    with: .scale(scale: 0.94, anchor: .bottomTrailing)),
                   removal: .opacity))
             }
             ForEach(pending) { x in
@@ -247,8 +288,13 @@ struct Chat: View {
               let text = s.writing[uid]
             {
               HStack(spacing: 3) {
-                Text(text)
+                let ix = String.Index(
+                  utf16Offset: min(s.cursor[uid] ?? text.utf16.count, text.utf16.count), in: text)
+                Text(String(text[..<ix])).contentTransition(.opacity).animation(
+                  .easeOut(duration: 0.14), value: text)
                 Cursor()
+                Text(String(text[ix...])).contentTransition(.opacity).animation(
+                  .easeOut(duration: 0.14), value: text)
                 #if os(iOS)
                   if !privacy && !draft.isEmpty {
                     Label(draft == text ? "心有灵犀" : "默契输入", systemImage: "heart.fill").font(
@@ -259,12 +305,19 @@ struct Chat: View {
               }.padding(11).modifier(MessageGlass()).frame(
                 maxWidth: .infinity, alignment: .leading
               ).matchedGeometryEffect(id: "live-\(uid)-\(text)", in: morph, properties: .position)
-                .transition(.opacity)
+                .transition(.opacity).animation(.spring(duration: 0.2), value: text)
             }
             Color.clear.frame(height: 1).id("end")
           }.padding().animation(.spring(duration: 0.26), value: s.rows.last?.id).animation(
             .easeInOut(duration: 0.22), value: writers)
-        }.onChange(of: s.rows.last?.id, initial: true) { _, _ in
+        }
+        #if os(iOS)
+          .background(
+            Color.clear.contentShape(Rectangle()).onLongPressGesture {
+              if r.owner == nil { sheet = "碰一碰" }
+            })
+        #endif
+        .onChange(of: s.rows.last?.id, initial: true) { _, _ in
           if !filtering { proxy.scrollTo("end", anchor: .bottom) }
         }
         .onChange(of: s.writing) { _, _ in if !filtering { proxy.scrollTo("end", anchor: .bottom) }
@@ -289,7 +342,13 @@ struct Chat: View {
       HStack(alignment: .top, spacing: 4) {
         SafeComposer(
           value: $draft, hint: muted ? "已禁言" : privacy ? "隐私输入" : "消息",
-          protect: protect, submit: send, expanded: expanded
+          protect: protect, submit: send, expanded: expanded,
+          position: { pos in
+            caret = pos
+            if !privacy && !draft.isEmpty && !sensitive(draft) {
+              s.typing(draft, in: r, position: pos)
+            }
+          }
         )
         .frame(minHeight: 40, maxHeight: expanded ? .infinity : 48)
         .overlay(alignment: .topLeading) {
@@ -308,6 +367,11 @@ struct Chat: View {
       HStack(spacing: 14) {
         Menu {
           #if os(iOS)
+            Button("密聊", systemImage: "lock.shield") {
+              s.typing("", in: r)
+              sheet = "密聊"
+            }
+            if r.owner == nil { Button("碰一碰", systemImage: "hand.tap") { sheet = "碰一碰" } }
             Button("剧透", systemImage: "eye.slash") {
               clear()
               spoiler = true
@@ -325,6 +389,7 @@ struct Chat: View {
           #endif
           Button("照片或视频", systemImage: "photo") {
             spoiler = false
+            s.typing("…", in: r, activity: "photo")
             photos = true
           }
           Button("文件", systemImage: "paperclip") {
@@ -384,6 +449,8 @@ struct Chat: View {
   @ViewBuilder var panel: some View {
     switch sheet {
     #if os(iOS)
+      case "密聊": SecureChat(room: r)
+      case "碰一碰": TouchPad(room: r)
       case "实时共写", "语音", "一起听", "好友名片", "共享待办", "倒计时", "位置", "天气":
         CreateWidget(title: sheet) { body in
           sendBody(body)
@@ -450,6 +517,9 @@ struct Chat: View {
   func mention(_ uid: Int) {
     if !mentions.contains(uid) { mentions.append(uid) }
     draft += "@" + (uid == 0 ? "所有人" : s.member(uid, r)) + " "
+  }
+  func sensitive(_ v: String) -> Bool {
+    v.range(of: #"(?i)验证码|口令|密码|password|otp|(?:\d[ -]?){4}"#, options: .regularExpression) != nil
   }
   func protect() {
     privacy = true

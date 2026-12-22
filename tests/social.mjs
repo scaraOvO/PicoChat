@@ -101,6 +101,19 @@ try {
     20,
   );
   assert.equal((await b.call("stats", { room })).counts[0].voice, 1);
+  assert.equal((await a.call("state")).rooms[0].shared, true);
+  await b.call("pref", { room, typing: false });
+  assert.equal((await a.call("state")).rooms[0].shared, false);
+  await b.call("pref", { room, typing: true });
+  const image = await a.call("upload", {
+    name: "icon.png",
+    data: readFileSync("public/icon.png").toString("base64"),
+  });
+  const shot = await send({ file: image.key });
+  assert.equal((await b.call("album", { room })).rows[0]._id, shot.mid);
+  await assert.rejects(c.call("album", { room }));
+  await a.call("message", { room, mid: shot.mid, cmd: "recall" });
+  assert.deepEqual((await b.call("album", { room })).rows, []);
   const snap = await history();
   await b.call("message", { room, mid, cmd: "delete" });
   const delta = await history(snap.version);

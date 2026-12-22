@@ -1,3 +1,4 @@
+import { cache, Gate, LockSettings, Secret, Touch, swipe } from "./next.jsx";
 import { tok, api, upload } from "./api.js";
 import { Card, Cards, Home, Scan, Spoiler } from "./social.jsx";
 import React, { useState as state, useRef, useEffect as effect } from "react";
@@ -386,6 +387,40 @@ function Once({ text, close }) {
   );
 }
 function App() {
+  const [morePages, pages] = state(false),
+    [offline, offlineSet] = state(false),
+    [gallery, album] = state([]),
+    blank = useRef(),
+    olderBusy = useRef(false);
+  async function older() {
+    if (olderBusy.current || !rows.length) return;
+    olderBusy.current = true;
+    const el = document.querySelector(".stream"),
+      height = el.scrollHeight;
+    try {
+      const h = await api("history", {
+        room: rid,
+        page: true,
+        before: rows[0].time,
+      });
+      if (activeRoom.current !== rid) return;
+      pages(h.more);
+      hist((old) => {
+        const ids = new Set(old.map((x) => x._id));
+        return h.rows.filter((x) => !ids.has(x._id)).concat(old);
+      });
+      requestAnimationFrame(() => (el.scrollTop += el.scrollHeight - height));
+    } finally {
+      olderBusy.current = false;
+    }
+  }
+  async function pictures(room, prev = []) {
+    const h = await api("album", { room, before: prev.at(-1)?.time });
+    album([...prev, ...h.rows]);
+    extra({ room, more: h.rows.length === 30 });
+    open("共同相册");
+  }
+
   const [s, set] = state(null),
     [rid, select] = state(""),
     [rows, hist] = state([]),
@@ -487,7 +522,11 @@ function App() {
   async function sync() {
     const n = ++seq.current;
     const v = await api("state");
-    if (seq.current === n) set(v);
+    if (seq.current === n) {
+      set(v);
+      offlineSet(false);
+      cache("state", v);
+    }
   }
   effect(() => {
     let stop = false,
@@ -504,10 +543,15 @@ function App() {
       w.onclose = () => {
         write({});
         online(false);
+        offlineSet(true);
         if (!stop) retry = setTimeout(connect, 2000);
       };
       w.onmessage = (e) => {
         let v = JSON.parse(e.data);
+        if (v.type === "touch") {
+          window.dispatchEvent(new CustomEvent("pico-touch", { detail: v }));
+          return;
+        }
         if (v.type === "widget" && activeRoom.current === v.room)
           return hist((old) =>
             old.map((m) =>
@@ -555,6 +599,9 @@ function App() {
         timers.current[key] = setTimeout(() => update(""), 5500);
       };
     }
+    cache("state").then((v) => {
+      if (v && !stop) set((old) => old || v);
+    });
     connect();
     run(sync);
     return () => {
@@ -568,7 +615,12 @@ function App() {
     let cancelled = false;
     if (r)
       run(async () => {
-        const h = await api("history", { room: rid, since: cursor.current });
+        const h = await api("history", {
+          room: rid,
+          since: filter.show && morePages ? undefined : cursor.current,
+          page: !filter.show,
+        });
+        if (!cancelled && !h.ids) pages(h.more);
         function apply() {
           cursor.current = h.version;
           hist((old) => {
@@ -628,10 +680,19 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [s, rid]);
+  }, [s, rid, filter.show]);
   effect(() => {
     end.current?.scrollIntoView();
-  }, [rows.length, rid, writers]);
+  }, [rows.at(-1)?._id, rid, writers]);
+  effect(() => {
+    if (rid && cursor.current) cache("room/" + rid, rows.slice(-40));
+  }, [rid, rows]);
+  effect(() => {
+    if (rid)
+      cache("room/" + rid).then((x) => {
+        if (x && activeRoom.current === rid && !cursor.current) hist(x);
+      });
+  }, [rid]);
   if (!s)
     return (
       <main>
@@ -699,7 +760,7 @@ function App() {
       </>
     );
   }
-  function typing(value) {
+  function typing(value, cursor = value.length, activity) {
     if (
       ws.current?.readyState === 1 &&
       r &&
@@ -707,10 +768,16 @@ function App() {
         r.title ||
         (me.typewriter !== false &&
           r.pref?.typing !== false &&
-          !privateRef.current))
+          !privateRef.current &&
+          r.shared !== false))
     )
       ws.current.send(
-        JSON.stringify({ room: rid, text: r.title && value ? "…" : value }),
+        JSON.stringify({
+          room: rid,
+          cursor,
+          activity,
+          text: r.title && value ? "…" : value,
+        }),
       );
   }
   function go(id) {
@@ -722,6 +789,7 @@ function App() {
     privacy(false);
     options({});
     search({});
+    pages(false);
     cursor.current = undefined;
     hist([]);
     draft("");
@@ -867,9 +935,11 @@ function App() {
     options({});
     pick(false);
   }
-  function typed(v) {
+  function typed(v, pos) {
+    if (!r?.title && /验证码|密码|口令|password|otp|(?:\d[ -]?){4}/i.test(v))
+      privacy(true);
     draft(v);
-    if (!privateRef.current || r.title) typing(v);
+    if (!privateRef.current || r.title) typing(v, pos);
   }
   const matches = (m) =>
     (!filter.files || m.file) &&
@@ -917,6 +987,7 @@ function App() {
       </nav>
       <aside>
         <header>
+          {offline && <small>离线</small>}
           <h2>{tab ? "通讯录" : "聊天"}</h2>
           <div className="grow" />
           {btn(UserPlus, "添加好友", () => {
@@ -1044,9 +1115,19 @@ function App() {
                 </b>
                 <small>
                   {r.title ? r.members.length + " 位成员" : peer(r).status}
+                  {!r.title && r.shared && !secret && (
+                    <span title="双方打字机已开启"> · ◉</span>
+                  )}
                 </small>
               </div>
-              {btn(Search, "查找记录", () => search({ show: !filter.show }))}
+              {btn(
+                Search,
+                "查找记录",
+                () => (
+                  (cursor.current = undefined),
+                  search({ show: !filter.show })
+                ),
+              )}
               {btn(Ellipsis, "会话设置", () => open("会话设置"))}
             </header>
             {r.announcement && <div className="strip">📢 {r.announcement}</div>}
@@ -1104,8 +1185,20 @@ function App() {
             )}
             <div
               className="stream"
+              onPointerDown={(e) => {
+                if (e.target === e.currentTarget && !r.title)
+                  blank.current = setTimeout(() => open("碰一碰"), 480);
+              }}
+              onPointerUp={() => clearTimeout(blank.current)}
+              onPointerCancel={() => clearTimeout(blank.current)}
+              onPointerLeave={() => clearTimeout(blank.current)}
               style={{ backgroundColor: r.pref?.background || undefined }}
             >
+              {morePages && (
+                <center>
+                  <button onClick={() => run(older)}>更早消息 ↑</button>
+                </center>
+              )}
               {rows.filter(matches).map((m, i, list) => (
                 <React.Fragment key={m._id}>
                   {(!i ||
@@ -1119,27 +1212,38 @@ function App() {
                     id={m._id}
                     className={
                       "bubble " +
+                      (i &&
+                      list[i - 1].from === m.from &&
+                      m.time - list[i - 1].time < 120000
+                        ? "joined "
+                        : "") +
                       (m.from === me.uid ? "mine" : "") +
                       (m.mentions?.some((x) => !x || x === me.uid)
                         ? " mentioned"
                         : "")
                     }
                     {...hold(() => actionMenu(m))}
+                    {...swipe(m, () => options({ ...opts, reply: m._id }))}
                     onDoubleClick={() =>
                       !m.recalled && !m.burn && msg("react", m, { emoji: "👍" })
                     }
                   >
-                    {r.title && (
-                      <strong
-                        className={shake === m.from ? "shake" : ""}
-                        onClick={() => {
-                          if (m.from !== me.uid)
-                            sendData({ room: rid, pat: m.from });
-                        }}
-                      >
-                        {label(m.from)}
-                      </strong>
-                    )}
+                    {r.title &&
+                      !(
+                        i &&
+                        list[i - 1].from === m.from &&
+                        m.time - list[i - 1].time < 120000
+                      ) && (
+                        <strong
+                          className={shake === m.from ? "shake" : ""}
+                          onClick={() => {
+                            if (m.from !== me.uid)
+                              sendData({ room: rid, pat: m.from });
+                          }}
+                        >
+                          {label(m.from)}
+                        </strong>
+                      )}
                     {m.reply && (
                       <blockquote>
                         {rows.find((q) => q._id === m.reply)?.text ||
@@ -1152,7 +1256,10 @@ function App() {
                     ) : m.spoiler ? (
                       <Spoiler key={m.edited} value={m.spoiler} />
                     ) : null}
-                    {m.file && !m.widget && (
+                    {m.box && (
+                      <button onClick={() => open("密聊")}>打开密聊</button>
+                    )}
+                    {m.file && !m.widget && !m.box && (
                       <Attachment file={m.file} room={rid} />
                     )}
                     {m.burn && !m.consumed ? (
@@ -1237,7 +1344,7 @@ function App() {
               {!r.title &&
                 active.map((v) => (
                   <div key={v.uid} className="bubble preview">
-                    {v.text} <span className="cursor">▏</span>
+                    <LiveText v={v} />
                     {text.trim() && !secret && !v.committed && (
                       <small className="together">
                         {text.trim() === v.text.trim()
@@ -1295,12 +1402,16 @@ function App() {
                   disabled={locked}
                   value={text}
                   maxLength={4000}
+                  onSelect={(e) => {
+                    if (text && !secret && e.target.value === text)
+                      typing(text, e.target.selectionStart);
+                  }}
                   onPaste={() => privacy(true)}
                   onDrop={() => privacy(true)}
                   onChange={(e) => {
                     if (e.nativeEvent.inputType?.includes("Paste"))
                       privacy(true);
-                    typed(e.target.value);
+                    typed(e.target.value, e.target.selectionStart);
                   }}
                   placeholder={
                     locked ? "已禁言" : secret ? "隐私输入" : "输入消息"
@@ -1353,6 +1464,7 @@ function App() {
             {modal === "个人主页" && home && (
               <Home
                 p={home}
+                pictures={(room) => run(() => pictures(room))}
                 me={me}
                 avatar={avatar}
                 label={(id) => name(user(id))}
@@ -1391,6 +1503,7 @@ function App() {
                   {!focus.burn && !focus.recalled && (
                     <>
                       {focus.from === me.uid &&
+                        !focus.box &&
                         !focus.widget &&
                         !focus.file &&
                         !focus.pat &&
@@ -1463,9 +1576,52 @@ function App() {
                   {title(x)}
                 </button>
               ))}
+            {modal === "应用锁" && (
+              <LockSettings run={run} close={() => open("")} />
+            )}
+            {modal === "共同相册" && (
+              <>
+                <div className="album">
+                  {gallery.map((x) => (
+                    <Attachment key={x._id} room={tools.room} file={x.file} />
+                  ))}
+                </div>
+                {!gallery.length && "暂无图片"}
+                {tools.more && (
+                  <button
+                    onClick={() => run(() => pictures(tools.room, gallery))}
+                  >
+                    加载更多
+                  </button>
+                )}
+              </>
+            )}
+            {modal === "碰一碰" && r && <Touch room={rid} ws={ws} />}
+            {modal === "密聊" && r && (
+              <Secret
+                room={rid}
+                {...{ rows, me, run, sync }}
+                more={morePages}
+                older={() => run(older)}
+              />
+            )}
             {modal === "更多功能" && r && (
               <>
+                <div className="actions">
+                  <button
+                    onClick={() => {
+                      typing("");
+                      open("密聊");
+                    }}
+                  >
+                    🔒 密聊
+                  </button>
+                  {!r.title && (
+                    <button onClick={() => open("碰一碰")}>◎ 碰一碰</button>
+                  )}
+                </div>
                 <Cards
+                  activity={(kind) => typing(kind ? "…" : "", 0, kind)}
                   people={[me, ...friends]}
                   who={who}
                   run={run}
@@ -1493,10 +1649,13 @@ function App() {
                   <label className="link">
                     图片 / 视频 / 文件
                     <input
+                      onClick={() => typing("…", 0, "photo")}
+                      onCancel={() => typing("")}
                       hidden
                       type="file"
                       onChange={(e) =>
                         run(async () => {
+                          typing("");
                           const file = await upload(e.target.files[0]);
                           options({ ...opts, file: file.key, spoiler: false });
                           open("");
@@ -1827,6 +1986,9 @@ function App() {
             )}
             {modal === "个人设置" && (
               <>
+                <button className="link" onClick={() => open("应用锁")}>
+                  应用锁
+                </button>
                 <div className="actions">
                   <label>
                     <input
@@ -2249,5 +2411,39 @@ function App() {
   }
 }
 createRoot(document.querySelector("#root")).render(
-  localStorage[tok] ? <App /> : <Login />,
+  localStorage[tok] ? (
+    <Gate>
+      <App />
+    </Gate>
+  ) : (
+    <Login />
+  ),
 );
+
+if ("serviceWorker" in navigator)
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+
+function LiveText({ v }) {
+  const prev = useRef(v.text),
+    [removed, fade] = state("");
+  effect(() => {
+    if (prev.current.length > v.text.length) {
+      let pos = v.cursor ?? v.text.length;
+      fade(prev.current.slice(pos, pos + prev.current.length - v.text.length));
+    } else fade("");
+    prev.current = v.text;
+  }, [v.text]);
+  if (v.activity) return v.activity === "voice" ? "正在录音…" : "正在选图…";
+  const p = v.cursor ?? v.text.length;
+  return (
+    <>
+      {v.text.slice(0, p)} <span className="cursor">▏</span>
+      {removed && (
+        <span key={v.text} className="removed" onAnimationEnd={() => fade("")}>
+          {removed}
+        </span>
+      )}
+      {v.text.slice(p)}
+    </>
+  );
+}

@@ -33,6 +33,7 @@
     struct Stats: Decodable {
       struct Count: Decodable { let _id: Int, count: Int, voice: Int, reactions: Int }
       let counts: [Count]
+      var streak: Int?
     }
     @State private var stats: Stats?
     @State private var qr: UIImage?
@@ -65,6 +66,8 @@
                   )))
             LabeledContent("聊天天数", value: String(room.days ?? 0))
             if let stats {
+              LabeledContent("🔥 连续互聊", value: "\(stats.streak ?? 0) 天")
+              NavigationLink("共同相册") { SharedAlbum(room: room.id) }
               ForEach(stats.counts, id: \._id) { c in
                 VStack(alignment: .leading) {
                   Text(s.label(s.user(c._id))).bold()
@@ -135,6 +138,7 @@
     }
     func stop() {
       timeout?.cancel()
+      if let room = s.room { s.typing("", in: room) }
       recording?.stop()
       recording = nil
       try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -157,6 +161,7 @@
             AVLinearPCMBitDepthKey: 16,
           ])
         guard rec.record(forDuration: 120) else { throw Failure(errorDescription: "无法录音") }
+        if let room = s.room { s.typing("…", in: room, activity: "voice") }
         audio = url
         recording = rec
         timeout = Task {
@@ -458,6 +463,348 @@
       } else {
         Button(
           music ? "加入一起听" : "播放语音", systemImage: music ? "headphones" : "waveform", action: load)
+      }
+    }
+  }
+#endif
+
+#if os(iOS)
+  import SQLite3
+  import CryptoKit
+  import LocalAuthentication
+
+  enum LocalPages {
+    static let queue = DispatchQueue(label: "chat.picochat.pages")
+    static func access(_ key: String, _ token: String, _ value: Data? = nil) -> Data? {
+      guard !token.isEmpty else { return nil }
+      let secret = SymmetricKey(data: SHA256.hash(data: Data(token.utf8)))
+      let k = Data(key.utf8)
+      let name = Data(SHA256.hash(data: Data(token.utf8) + k)).base64EncodedString()
+      let path = URL.cachesDirectory.appendingPathComponent("history.sqlite")
+      var db: OpaquePointer?
+      guard sqlite3_open(path.path, &db) == SQLITE_OK else { return nil }
+      defer { sqlite3_close(db) }
+      sqlite3_exec(
+        db, "CREATE TABLE IF NOT EXISTS pages(id TEXT PRIMARY KEY, body BLOB)", nil, nil, nil)
+      var q: OpaquePointer?
+      let sql =
+        value == nil
+        ? "SELECT body FROM pages WHERE id=?" : "INSERT OR REPLACE INTO pages VALUES(?,?)"
+      guard sqlite3_prepare_v2(db, sql, -1, &q, nil) == SQLITE_OK else { return nil }
+      defer { sqlite3_finalize(q) }
+      let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+      sqlite3_bind_text(q, 1, name, -1, copy)
+      if let value, let sealed = try? AES.GCM.seal(value, using: secret, authenticating: k).combined
+      {
+        _ = sealed.withUnsafeBytes {
+          sqlite3_bind_blob(q, 2, $0.baseAddress, Int32($0.count), copy)
+        }
+        sqlite3_step(q)
+        return nil
+      }
+      guard sqlite3_step(q) == SQLITE_ROW, let ptr = sqlite3_column_blob(q, 0) else { return nil }
+      let data = Data(bytes: ptr, count: Int(sqlite3_column_bytes(q, 0)))
+      return try? AES.GCM.open(AES.GCM.SealedBox(combined: data), using: secret, authenticating: k)
+    }
+    static func write(_ data: Data, _ key: String, token: String) {
+      queue.async { _ = access(key, token, data) }
+    }
+    static func read<T: Decodable>(_ key: String, token: String) -> T? {
+      guard let data = queue.sync(execute: { access(key, token) }) else { return nil }
+      return try? JSONDecoder().decode(T.self, from: data)
+    }
+  }
+  struct AppGate: View {
+    @Environment(Session.self) var session
+    @AppStorage("pico.lock") var enabled = false
+    @Environment(\.scenePhase) var phase
+    @State private var open = false
+    @State private var failed = false
+    var body: some View {
+      if enabled && !open {
+        VStack(spacing: 16) {
+          Image(systemName: "lock.shield").font(.largeTitle)
+          Button("解锁 PicoChat") {
+            Task {
+              open =
+                (try? await LAContext().evaluatePolicy(
+                  .deviceOwnerAuthentication, localizedReason: "打开聊天")) == true
+              failed = !open
+            }
+          }.buttonStyle(.borderedProminent)
+          if failed { Text("请重试").foregroundStyle(.secondary) }
+        }.onAppear {
+          session.selected = nil
+          session.rows = []
+          session.writing = [:]
+        }
+      } else {
+        Root().onChange(of: phase) {
+          if phase == .background && enabled {
+            session.selected = nil
+            session.rows = []
+            session.writing = [:]
+            open = false
+          }
+        }.privacySensitive(enabled)
+      }
+    }
+  }
+  struct LockSwitch: View {
+    @AppStorage("pico.lock") var enabled = false
+    @Environment(Session.self) var s
+    var body: some View {
+      Toggle(
+        "应用锁",
+        isOn: Binding(
+          get: { enabled },
+          set: { on in
+            s.run {
+              if try await LAContext().evaluatePolicy(
+                .deviceOwnerAuthentication, localizedReason: "更改应用锁")
+              {
+                enabled = on
+              }
+            }
+          }))
+    }
+  }
+  struct SharedAlbum: View {
+    @Environment(Session.self) var s
+    let room: String
+    struct Item: Decodable, Identifiable {
+      let _id: String, file: Media, time: Double
+      var id: String { _id }
+    }
+    struct Response: Decodable { let rows: [Item] }
+    @State private var items = [Item]()
+    @State private var more = true
+    @State private var busy = false
+    func load() {
+      guard !busy else { return }
+      busy = true
+      s.run {
+        defer { busy = false }
+        var d: [String: Any] = ["room": room]
+        if let t = items.last?.time { d["before"] = t }
+        let result = try JSONDecoder().decode(Response.self, from: await s.call("album", d))
+        items += result.rows
+        more = result.rows.count == 30
+      }
+    }
+    var body: some View {
+      ScrollView {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())]) {
+          ForEach(items) { item in
+            MediaView(media: item.file, room: room).frame(maxWidth: .infinity)
+          }
+        }
+        if more {
+          Button("加载更多", action: load).disabled(busy)
+        } else if items.isEmpty {
+          Text("暂无图片")
+        }
+      }.padding().navigationTitle("共同相册").onAppear { if items.isEmpty { load() } }
+    }
+  }
+  struct ReplySwipe: ViewModifier {
+    let enabled: Bool, reply: () -> Void
+    @GestureState var dx: CGFloat = 0
+    func body(content: Content) -> some View {
+      content.offset(x: dx).background(alignment: dx > 0 ? .leading : .trailing) {
+        if abs(dx) > 30 { Image(systemName: "arrowshape.turn.up.left.fill").foregroundStyle(.teal) }
+      }
+      .simultaneousGesture(
+        DragGesture(minimumDistance: 22).updating($dx) { v, d, _ in
+          if enabled && abs(v.translation.height) < 32 {
+            d = max(-76, min(76, v.translation.width))
+          }
+        }.onEnded { v in
+          if enabled && abs(v.translation.height) < 32 && abs(v.translation.width) > 60 {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            reply()
+          }
+        })
+    }
+  }
+  struct TouchPad: View {
+    @Environment(Session.self) var s
+    let room: Room
+    @State private var mine: TouchPoint?
+    @State private var last = Date.distantPast
+    var hit: Bool {
+      guard let mine, let p = s.contactPoint else { return false }
+      return hypot(mine.x - p.x, mine.y - p.y) < 0.14
+    }
+    var body: some View {
+      GeometryReader { g in
+        ZStack {
+          RoundedRectangle(cornerRadius: 28).fill(.teal.opacity(0.1))
+          Text(hit ? "♥ 碰到了" : mine == nil ? "按住并移动光点" : "等待对方靠近").foregroundStyle(.secondary)
+          if let mine { dot(mine, .teal, g.size) }
+          if let p = s.contactPoint { dot(p, .pink, g.size) }
+        }.contentShape(Rectangle()).gesture(
+          DragGesture(minimumDistance: 0).onChanged { v in
+            mine = TouchPoint(
+              x: max(0, min(1, v.location.x / g.size.width)),
+              y: max(0, min(1, v.location.y / g.size.height)))
+            if Date().timeIntervalSince(last) > 0.065 {
+              last = Date()
+              s.touch(mine, in: room)
+            }
+          }.onEnded { _ in
+            mine = nil
+            s.touch(nil, in: room)
+          })
+      }.aspectRatio(1, contentMode: .fit).padding().sensoryFeedback(.impact, trigger: hit) {
+        _, new in new
+      }
+      .task {
+        while !Task.isCancelled {
+          try? await Task.sleep(for: .seconds(1))
+          if !Task.isCancelled, mine != nil { s.touch(mine, in: room) }
+        }
+      }
+      .onDisappear { s.touch(nil, in: room) }
+    }
+    func dot(_ p: TouchPoint, _ color: Color, _ size: CGSize) -> some View {
+      Circle().fill(color).frame(width: 24, height: 24).shadow(color: color, radius: 12)
+        .scaleEffect(hit ? 1.7 : 1).animation(.spring, value: hit).position(
+          x: size.width * p.x, y: size.height * p.y)
+    }
+  }
+  struct SecureChat: View {
+    @Environment(Session.self) var s
+    let room: Room
+    struct BodyData: Codable { let text: String, name: String?, fileKey: String? }
+    @State private var code = ""
+    @State private var key: SymmetricKey?
+    @State private var text = ""
+    @State private var picking = false
+    @State private var busy = false
+    @State private var file: URL?
+    @State private var saved: URL?
+    func context(_ uid: Int, _ id: String) -> Data { Data("Pico1|\(room.id)|\(uid)|\(id)".utf8) }
+    func decrypt(_ m: Message, _ key: SymmetricKey) -> BodyData? {
+      guard let raw = Data(base64Encoded: m.box ?? ""),
+        let data = try? AES.GCM.open(
+          AES.GCM.SealedBox(combined: raw), using: key,
+          authenticating: context(m.from, m.file?.key ?? "-"))
+      else { return nil }
+      return try? JSONDecoder().decode(BodyData.self, from: data)
+    }
+    func send(_ key: SymmetricKey) {
+      busy = true
+      s.run {
+        defer { busy = false }
+        var d: [String: Any] = ["room": room.id]
+        let uid = s.me.uid
+        let fk = SymmetricKey(size: .bits256)
+        if let file {
+          let scoped = file.startAccessingSecurityScopedResource()
+          defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+          guard (try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 8_388_580 else {
+            throw Failure(errorDescription: "文件过大")
+          }
+          let encrypted = try AES.GCM.seal(
+            Data(contentsOf: file), using: fk, authenticating: context(uid, "file"))
+          guard let bytes = encrypted.combined else { return }
+          d["file"] = try await s.upload(bytes, "sealed.bin").key
+        }
+        let data = try JSONEncoder().encode(
+          BodyData(
+            text: text, name: file?.lastPathComponent,
+            fileKey: file == nil ? nil : fk.withUnsafeBytes { Data($0).base64EncodedString() }))
+        let encrypted = try AES.GCM.seal(
+          data, using: key, authenticating: context(uid, d["file"] as? String ?? "-"))
+        guard let box = encrypted.combined else { return }
+        d["box"] = box.base64EncodedString()
+        _ = try await s.call("send", d)
+        file = nil
+        text = ""
+        try await s.refresh()
+      }
+    }
+    func download(_ m: Message, _ media: Media, _ name: String, _ key: SymmetricKey) {
+      s.run {
+        let d = try await s.json("download", ["room": room.id, "key": media.key])
+        guard let raw = Data(base64Encoded: d["data"] as? String ?? "") else { return }
+        let bytes = try AES.GCM.open(
+          AES.GCM.SealedBox(combined: raw), using: key, authenticating: context(m.from, "file"))
+        let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent((name as NSString).lastPathComponent)
+        guard url.standardizedFileURL.deletingLastPathComponent().path == dir.path else { return }
+        try bytes.write(to: url, options: .completeFileProtection)
+        cleanup()
+        saved = url
+      }
+    }
+    func cleanup() {
+      if let saved { try? FileManager.default.removeItem(at: saved.deletingLastPathComponent()) }
+      saved = nil
+    }
+    var body: some View {
+      if let key {
+        VStack {
+          List {
+            if s.hasMore { Button("更早消息") { s.run { try await s.older() } } }
+            ForEach(s.rows.filter { $0.box != nil }) { m in
+              VStack(alignment: .leading) {
+                Text(s.label(s.user(m.from))).font(.caption).foregroundStyle(.secondary)
+                if let body = decrypt(m, key) {
+                  Text(body.text)
+                  if let media = m.file, let name = body.name {
+                    if let raw = Data(base64Encoded: body.fileKey ?? ""), raw.count == 32 {
+                      Button(name) { download(m, media, name, SymmetricKey(data: raw)) }
+                    }
+                  }
+                } else {
+                  Text("密钥不匹配")
+                }
+              }
+            }
+          }
+          if let saved {
+            ShareLink(item: saved) { Label("保存解密文件", systemImage: "square.and.arrow.down") }
+          }
+          if let file { Button("移除 " + file.lastPathComponent) { self.file = nil } }
+          HStack {
+            Button("文件", systemImage: "paperclip") { picking = true }.labelStyle(.iconOnly)
+            TextField("密聊 · 不共享草稿", text: $text, axis: .vertical).autocorrectionDisabled()
+              .textFieldStyle(.roundedBorder)
+              .lineLimit(1...5)
+            Button("加密发送", systemImage: "paperplane.fill") { send(key) }.labelStyle(.iconOnly)
+              .disabled((text.isEmpty && file == nil) || text.utf16.count > 4000)
+          }.disabled(busy).padding()
+        }.fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { result in
+          file = try? result.get()
+        }.onDisappear { cleanup() }
+      } else {
+        Form {
+          Text("通过其他可信渠道交换并保管密钥。关闭后需要重新输入。仅加密此窗口发送的文字和文件。")
+          TextField("粘贴 32 字节密钥（Base64）", text: $code).textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+          Button("生成密钥") {
+            code = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64EncodedString() }
+          }
+          Button("复制密钥") {
+            UIPasteboard.general.setItems(
+              [["public.utf8-plain-text": code]],
+              options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(90)])
+          }.disabled(code.isEmpty)
+          Button("进入密聊") {
+            guard
+              let data = Data(base64Encoded: code.trimmingCharacters(in: .whitespacesAndNewlines)),
+              data.count == 32
+            else {
+              s.error = "密钥无效"
+              return
+            }
+            key = SymmetricKey(data: data)
+            code = ""
+          }
+        }
       }
     }
   }

@@ -397,11 +397,16 @@ struct ChatOptions: View {
     let protect: () -> Void
     let submit: () -> Void
     let expanded: Bool
+    let position: (Int) -> Void
     final class Field: UITextView, UITextViewDelegate {
       var parent: SafeComposer?
       override func paste(_ sender: Any?) {
         parent?.protect()
         super.paste(sender)
+      }
+      func textViewDidChangeSelection(_ view: UITextView) {
+        let pos = view.selectedRange.location
+        DispatchQueue.main.async { [weak self] in self?.parent?.position(pos) }
       }
       func textViewDidChange(_ view: UITextView) { parent?.value = text ?? "" }
     }
@@ -430,6 +435,7 @@ struct ChatOptions: View {
     let protect: () -> Void
     let submit: () -> Void
     let expanded: Bool
+    let position: (Int) -> Void
     final class Editor: NSTextView, NSTextViewDelegate {
       var parent: SafeComposer?
       override func paste(_ sender: Any?) {
@@ -497,11 +503,12 @@ struct ChatBubble: View {
   @State private var replacement = ""
   @State private var originalEdit = 0.0
   @Environment(Session.self) var s
-  let m: Message, r: Room
+  let m: Message, r: Room, joined: Bool
   let quote: (Message) -> Void
   let forward: (Message) -> Void
   let open: (String) -> Void
   let pat: (Int) -> Void
+  let secretChat: () -> Void
   var mine: Bool { m.from == s.me.uid }
   var receipt: String {
     let others = r.members.filter { $0 != s.me.uid }
@@ -521,13 +528,15 @@ struct ChatBubble: View {
       if mine {
         Spacer(minLength: 45)
       } else {
-        Avatar(p: s.user(m.from), size: 31).rotationEffect(.degrees(s.shaken == m.from ? 16 : 0))
-          .scaleEffect(s.shaken == m.from ? 1.16 : 1).animation(
-            .spring(duration: 0.3, bounce: 0.65), value: s.shaken
-          ).onTapGesture(count: 2) { pat(m.from) }.accessibilityLabel("双击拍一拍")
+        Avatar(p: s.user(m.from), size: 31).opacity(joined ? 0 : 1).rotationEffect(
+          .degrees(s.shaken == m.from ? 16 : 0)
+        )
+        .scaleEffect(s.shaken == m.from ? 1.16 : 1).animation(
+          .spring(duration: 0.3, bounce: 0.65), value: s.shaken
+        ).onTapGesture(count: 2) { pat(m.from) }.accessibilityLabel("双击拍一拍")
       }
       VStack(alignment: .leading, spacing: 5) {
-        if r.owner != nil && !mine {
+        if r.owner != nil && !mine && !joined {
           Text(s.member(m.from, r)).font(.caption.bold()).foregroundStyle(.teal)
         }
         if let id = m.reply {
@@ -538,7 +547,7 @@ struct ChatBubble: View {
         #if os(iOS)
           if let w = m.widget {
             WidgetBubble(w: w, m: m, r: r)
-          } else if let file = m.file {
+          } else if m.box == nil, let file = m.file {
             MediaView(media: file, room: r.id)
           }
           if let secret = m.spoiler {
@@ -561,7 +570,11 @@ struct ChatBubble: View {
           }
         } else {
           #if os(iOS)
-            if m.links?.first?.only != true && m.spoiler == nil && m.widget == nil { Text(m.text) }
+            if m.box != nil {
+              Button("打开密聊", systemImage: "lock.shield", action: secretChat)
+            } else if m.links?.first?.only != true && m.spoiler == nil && m.widget == nil {
+              Text(m.text)
+            }
           #else
             if m.links?.first?.only != true { Text(m.text) }
           #endif
@@ -624,7 +637,9 @@ struct ChatBubble: View {
           }
         }
         #if os(iOS)
-          if mine && m.file == nil && m.widget == nil && m.pat == nil && m.options == nil {
+          if mine && m.box == nil && m.file == nil && m.widget == nil && m.pat == nil
+            && m.options == nil
+          {
             Button("编辑", systemImage: "pencil") {
               replacement = m.spoiler ?? m.text
               originalEdit = m.edited ?? 0

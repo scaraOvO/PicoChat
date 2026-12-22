@@ -489,6 +489,29 @@ export async function features({
       return m;
     };
     switch (op) {
+      case "album": {
+        check(!r.owner);
+        const rows = await messages
+          .find(
+            {
+              ...visible(uid, rid),
+              "file.mime": /^image\//,
+              box: { $exists: false },
+              recalled: { $ne: true },
+              time: {
+                $lt: Number.isSafeInteger(b.before)
+                  ? b.before
+                  : Number.MAX_SAFE_INTEGER,
+                $gte: r.created,
+              },
+            },
+            { projection: { file: 1, time: 1 } },
+          )
+          .sort({ time: -1 })
+          .limit(30)
+          .toArray();
+        return { rows };
+      }
       case "stats": {
         const counts = await messages
           .aggregate([
@@ -515,7 +538,35 @@ export async function features({
             },
           ])
           .toArray();
-        return { counts };
+        const dates = await messages
+          .aggregate([
+            {
+              $match: {
+                ...visible(uid, rid),
+                time: { $gte: r.created },
+                recalled: { $ne: true },
+              },
+            },
+            {
+              $group: {
+                _id: {
+                  $floor: { $divide: [{ $add: ["$time", 28800000] }, day] },
+                },
+                authors: { $addToSet: "$from" },
+              },
+            },
+            { $match: { "authors.1": { $exists: true } } },
+            { $sort: { _id: -1 } },
+          ])
+          .toArray();
+        let streak = 0,
+          today = Math.floor((clock() + 28800000) / day);
+        if (dates[0]?._id === today - 1) today--;
+        for (const d of dates) {
+          if (d._id !== today - streak) break;
+          streak++;
+        }
+        return { counts, streak };
       }
       case "widget": {
         check(canSpeak(r, uid), "你已被禁言");
@@ -579,6 +630,21 @@ export async function features({
           msg.file = asset.file;
           if (!msg.text) msg.text = "📎 " + asset.file.name;
         }
+        if (b.box !== undefined) {
+          check(
+            !b.forward &&
+              !b.burn &&
+              !b.options &&
+              !b.widget &&
+              !b.spoiler &&
+              !b.pat &&
+              !b.text &&
+              !b.due,
+          );
+          msg.box = str(b.box, 24000);
+          check(/^[A-Za-z0-9+/]+=*$/.test(msg.box));
+          msg.text = "🔒 密聊";
+        }
         if (b.forward) {
           check(
             typeof b.source === "string" &&
@@ -590,7 +656,7 @@ export async function features({
             burn: { $ne: true },
             recalled: { $ne: true },
           });
-          check(original);
+          check(original && !original.box);
           msg.text = original.text;
           if (original.spoiler) msg.spoiler = original.spoiler;
           if (original.widget) {
@@ -686,6 +752,7 @@ export async function features({
               !m.pat &&
               !m.options &&
               !m.widget &&
+              !m.box &&
               !m.file,
             "无法编辑该消息",
           );

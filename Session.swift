@@ -51,22 +51,24 @@ struct Room: Codable, Identifiable, Hashable {
   let room: String, members: [Int], admins: [Int], muted: [Int], owner: Int?, title: String?,
     last: String, time: Double
   var id: String { room }
+  var shared: Bool?
   var unread: Int?, pref: Pref?, created: Double?, days: Int?, lastId: String?,
     read: [String: Double]?, delivered: [String: Double]?, silent: Bool?, avatar: String?,
     aliases: [String: String]?, intro: String?, announcement: String?, waiting: [Int]?,
     until: [String: Double]?
   func can(_ uid: Int) -> Bool { owner == uid || admins.contains(uid) }
 }
-struct Snapshot: Decodable { let me: Person, people: [Person], requests: [Int], rooms: [Room] }
-struct MessageLink: Decodable {
+struct Snapshot: Codable { let me: Person, people: [Person], requests: [Int], rooms: [Room] }
+struct MessageLink: Codable {
   let url: String, host: String, only: Bool
 }
-struct ChatWidget: Decodable {
+struct ChatWidget: Codable {
   let kind: String, rev: Int
   var value: String?, title: String?, items: [String]?, done: [Int]?, uid: Int?, editor: Int?,
     lat: Double?, lon: Double?, end: Double?, position: Double?, stamp: Double?, playing: Bool?
 }
-struct Message: Decodable, Identifiable {
+struct Message: Codable, Identifiable {
+  var box: String?
   var widget: ChatWidget?, spoiler: String?, edited: Double?
   var links: [MessageLink]?
   let _id: String, from: Int, text: String
@@ -77,9 +79,11 @@ struct Message: Decodable, Identifiable {
 }
 struct History: Decodable {
   let rows: [Message]
-  var version: String?, ids: [String]?
+  var version: String?, ids: [String]?, more: Bool?
 }
+struct TouchPoint: Codable, Equatable { let x: Double, y: Double }
 struct Event: Decodable {
+  var touch: TouchPoint?, cursor: Int?, activity: String?
   var mid: String?, widget: ChatWidget?
   let type: String, room: String?, uid: Int?, text: String?, pat: Int?, committed: String?
 }
@@ -111,9 +115,12 @@ struct Failure: LocalizedError { var errorDescription: String? }
   func resume() {
     guard remember, token.isEmpty, let saved = Vault.read(base) else { return }
     token = saved
+    #if os(iOS)
+      snapshot = LocalPages.read("state", token: token)
+    #endif
     run {
+      defer { if !self.token.isEmpty { self.listen() } }
       try await self.refresh()
-      self.listen()
     }
   }
   func ack(_ r: Room, read: Bool) {
@@ -187,7 +194,54 @@ struct Failure: LocalizedError { var errorDescription: String? }
   }
   var snapshot: Snapshot?
   private var historyToken: String?
-  var selected: String? { didSet { if selected != oldValue { historyToken = nil } } }
+  #if os(iOS)
+    private let pagesEnabled = true
+  #else
+    private let pagesEnabled = false
+  #endif
+  var hasMore = false
+  var loadingOlder = false
+  var cursor = [Int: Int]()
+  var contactPoint: TouchPoint?
+  private var touchExpiry: Task<Void, Never>?
+  var selected: String? {
+    didSet {
+      if selected != oldValue {
+        historyToken = nil
+        hasMore = false
+        contactPoint = nil
+        cursor = [:]
+      }
+    }
+  }
+  func loadLocal() {
+    #if os(iOS)
+      if let id = selected, let page: [Message] = LocalPages.read("r" + id, token: token) {
+        rows = page
+      }
+    #endif
+  }
+  func older() async throws {
+    guard let r = room, hasMore, !loadingOlder, let before = rows.first?.time else { return }
+    loadingOlder = true
+    defer { loadingOlder = false }
+    let h = try await call("history", ["room": r.id, "page": true, "before": before])
+    guard selected == r.id else { return }
+    let batch = try JSONDecoder().decode(History.self, from: h)
+    let ids = Set(rows.map(\.id))
+    rows = batch.rows.filter { !ids.contains($0.id) } + rows
+    hasMore = batch.more == true
+  }
+  func signal(_ body: [String: Any]) {
+    if let data = try? JSONSerialization.data(withJSONObject: body) {
+      socket?.send(.data(data)) { _ in }
+    }
+  }
+  func touch(_ point: TouchPoint?, in r: Room) {
+    let d: [String: Any] = ["x": point?.x ?? 0, "y": point?.y ?? 0, "active": point != nil]
+    signal(["room": r.id, "text": "", "touch": d])
+  }
+
   var rows = [Message]()
   var writing = [Int: String]()
   var me: Person { snapshot?.me ?? Person(uid: 0) }
@@ -266,6 +320,9 @@ struct Failure: LocalizedError { var errorDescription: String? }
     guard version == v else { return }
     let firstLoad = snapshot == nil
     snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+    #if os(iOS)
+      if remember { LocalPages.write(data, "state", token: token) }
+    #endif
     if firstLoad || me.typewriter != nil {
       typewriter =
         me.typewriter ?? (UserDefaults.standard.object(forKey: preferenceKey) as? Bool ?? true)
@@ -275,13 +332,17 @@ struct Failure: LocalizedError { var errorDescription: String? }
       UNUserNotificationCenter.current().setBadgeCount(total, withCompletionHandler: nil)
       for item in rooms where item.id != selected || !foreground { ack(item, read: false) }
     }
-    if !typewriter || room?.pref?.typing == false { if room?.owner == nil { writing = [:] } }
+    if !typewriter || room?.shared == false || room?.pref?.typing == false {
+      if room?.owner == nil { writing = [:] }
+    }
     if let r = room {
       let h = try await call(
-        "history", ["room": r.id, "since": rows.isEmpty ? "" : historyToken ?? ""])
+        "history",
+        ["room": r.id, "page": pagesEnabled, "since": rows.isEmpty ? "" : historyToken ?? ""])
       if version == v && selected == r.id {
         let batch = try JSONDecoder().decode(History.self, from: h)
         historyToken = batch.version
+        if batch.ids == nil { hasMore = batch.more == true }
         if batch.ids?.isEmpty != true {
           if batch.ids?.count == 1, batch.rows.count == 1, let next = batch.rows.first,
             (next.time ?? 0) > (rows.last?.time ?? 0)
@@ -308,6 +369,13 @@ struct Failure: LocalizedError { var errorDescription: String? }
               }
           }
         }
+        #if os(iOS)
+          if remember && batch.ids?.isEmpty != true,
+            let cached = try? JSONEncoder().encode(rows.suffix(40))
+          {
+            LocalPages.write(cached, "r" + r.id, token: token)
+          }
+        #endif
         for (uid, mid) in committed where rows.contains(where: { $0.id == mid }) {
           writing[uid] = nil
           committed[uid] = nil
@@ -335,7 +403,14 @@ struct Failure: LocalizedError { var errorDescription: String? }
             guard case .string(let text) = msg, !Task.isCancelled else { continue }
             connected = true
             let ev = try JSONDecoder().decode(Event.self, from: Data(text.utf8))
-            if ev.type == "widget", ev.room == selected, let widget = ev.widget,
+            if ev.type == "touch", ev.room == selected {
+              contactPoint = ev.touch
+              touchExpiry?.cancel()
+              touchExpiry = Task {
+                try? await Task.sleep(for: .milliseconds(2400))
+                if !Task.isCancelled { contactPoint = nil }
+              }
+            } else if ev.type == "widget", ev.room == selected, let widget = ev.widget,
               let i = rows.firstIndex(where: { $0.id == ev.mid }), let old = rows[i].widget,
               widget.rev > old.rev
             {
@@ -351,7 +426,10 @@ struct Failure: LocalizedError { var errorDescription: String? }
               committed[uid] = ev.committed
               if ev.committed != nil && current.owner == nil && writing[uid] != nil { continue }
               expiry[uid]?.cancel()
-              writing[uid] = value.isEmpty ? nil : value
+              cursor[uid] = ev.cursor
+              writing[uid] =
+                value.isEmpty
+                ? nil : ev.activity == "voice" ? "正在录音…" : ev.activity == "photo" ? "正在选图…" : value
               expiry[uid] = Task {
                 try? await Task.sleep(for: .seconds(5))
                 if !Task.isCancelled { writing[uid] = nil }
@@ -371,11 +449,14 @@ struct Failure: LocalizedError { var errorDescription: String? }
       }
     }
   }
-  func typing(_ text: String, in r: Room) {
-    guard text.isEmpty || r.owner != nil || (typewriter && r.pref?.typing != false) else { return }
+  func typing(_ text: String, in r: Room, position: Int? = nil, activity: String = "") {
+    guard
+      text.isEmpty || r.owner != nil || (typewriter && r.shared != false && r.pref?.typing != false)
+    else { return }
     let value = r.owner != nil && !text.isEmpty ? "…" : text
-    guard let data = try? JSONEncoder().encode(["room": r.id, "text": value]) else { return }
-    socket?.send(.data(data)) { _ in }
+    signal([
+      "room": r.id, "text": value, "cursor": position ?? value.utf16.count, "activity": activity,
+    ])
   }
   func modify(_ op: String, _ data: [String: Any]) async throws {
     _ = try await call(op, data)

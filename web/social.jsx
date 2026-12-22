@@ -40,7 +40,7 @@ export function Spoiler({ value }) {
     </button>
   );
 }
-export function Cards({ send, people, who, run }) {
+export function Cards({ activity, send, people, who, run }) {
   const [kind, set] = state(""),
     [busy, wait] = state(false);
   const go = (body) => send({ widget: { kind, ...body } });
@@ -71,7 +71,7 @@ export function Cards({ send, people, who, run }) {
           </button>
         ))
       ) : kind === "voice" ? (
-        <Recorder send={send} run={run} />
+        <Recorder activity={activity} send={send} run={run} />
       ) : kind === "music" ? (
         <label>
           MP3 · M4A · WAV ≤ 8 MiB
@@ -222,7 +222,7 @@ async function wav(blob) {
     ctx.close();
   }
 }
-function Recorder({ send, run }) {
+function Recorder({ activity, send, run }) {
   const ref = useRef({}),
     [mode, set] = state("开始录音"),
     [url, show] = state("");
@@ -230,6 +230,7 @@ function Recorder({ send, run }) {
     () => () => {
       const x = ref.current;
       x.dead = true;
+      activity("");
       clearTimeout(x.timer);
       x.stream?.getTracks().forEach((t) => t.stop());
       if (x.url) URL.revokeObjectURL(x.url);
@@ -238,6 +239,7 @@ function Recorder({ send, run }) {
   );
   const stop = () => {
     const x = ref.current;
+    activity("");
     clearTimeout(x.timer);
     if (x.rec.state === "recording") x.rec.stop();
     x.stream.getTracks().forEach((t) => t.stop());
@@ -286,6 +288,7 @@ function Recorder({ send, run }) {
                   }
                 });
               rec.start();
+              activity("voice");
               set("停止 · 最长 2 分钟");
               x.timer = setTimeout(stop, 120000);
             } catch (e) {
@@ -573,14 +576,19 @@ export function Scan({ visit, run }) {
     </label>
   );
 }
-export function Home({ p, me, avatar, room, label, add, run }) {
-  const [qr, set] = state(),
+export function Home({ pictures, p, me, avatar, room, label, add, run }) {
+  const [streak, fire] = state(0),
+    [qr, set] = state(),
     [counts, stats] = state([]);
   effect(() => {
     if (me.uid === p.uid)
       run(async () => set(await api("friendQR", { base: location.origin })));
     if (room)
-      run(async () => stats((await api("stats", { room: room.room })).counts));
+      run(async () => {
+        const v = await api("stats", { room: room.room });
+        stats(v.counts);
+        fire(v.streak);
+      });
   }, [p.uid]);
   return (
     <center className="home">
@@ -612,7 +620,11 @@ export function Home({ p, me, avatar, room, label, add, run }) {
       )}
       {room && (
         <>
+          <button className="link" onClick={() => pictures(room.room)}>
+            共同相册 ↗
+          </button>
           <h3>互动统计</h3>
+          <b>🔥 连续互聊 {streak} 天</b>
           <p>
             相识 {Math.floor((Date.now() - room.created) / 86400000) + 1} 天 ·
             聊天 {room.days} 天

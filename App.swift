@@ -37,7 +37,13 @@ final class BannerDelegate: NSObject, UNUserNotificationCenterDelegate {
   #endif
   var body: some Scene {
     WindowGroup {
-      Root().environment(session).tint(
+      Group {
+        #if os(iOS)
+          AppGate()
+        #else
+          Root()
+        #endif
+      }.environment(session).tint(
         scheme == .dark
           ? Color(red: 0.21, green: 0.78, blue: 0.69) : Color(red: 0.03, green: 0.5, blue: 0.44)
       ).textFieldStyle(.roundedBorder)
@@ -413,6 +419,7 @@ struct Root: View {
         home
           .onChange(of: s.selected) { _, _ in
             s.rows = []
+            s.loadLocal()
             s.writing = [:]
             s.run { try await s.refresh() }
           }
@@ -444,6 +451,9 @@ struct ChatPreferences: View {
   var body: some View {
     Form {
       Section {
+        #if os(iOS)
+          LockSwitch()
+        #endif
         Toggle(isOn: Binding(get: { s.typewriter }, set: { s.setTypewriter($0) })) {
           Label("打字机", systemImage: "keyboard")
         }

@@ -20,6 +20,8 @@ export async function history(messages, room, uid, b, redact) {
   const index = log.findIndex((x) => x.token === b.since);
   const ids =
     index < 0 ? null : [...new Set(log.slice(index + 1).map((x) => x.mid))];
+  const paged = b.page === true && !ids;
+  const before = Number.isSafeInteger(b.before) ? b.before : 0;
   const rows =
     ids?.length === 0
       ? []
@@ -28,13 +30,18 @@ export async function history(messages, room, uid, b, redact) {
             {
               room,
               hidden: { $ne: uid },
+              ...(paged && before ? { time: { $lt: before } } : {}),
               ...(ids ? { _id: { $in: ids } } : {}),
             },
             { projection: { hidden: 0 } },
           )
-          .sort({ time: 1 })
+          .sort({ time: paged ? -1 : 1 })
+          .limit(paged ? 41 : 0)
           .toArray();
-  return { version, ids, rows: rows.map((m) => redact(m, uid)) };
+  const more = paged && rows.length > 40;
+  if (more) rows.pop();
+  if (paged) rows.reverse();
+  return { version, ids, more, rows: rows.map((m) => redact(m, uid)) };
 }
 const labels = {
   note: "共写",

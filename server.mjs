@@ -260,10 +260,24 @@ async function action(op, b, u, token) {
         ...list.flatMap((r) => r.members),
         ...pending.map((r) => r.from),
       ];
-      const people = (await users.find({ _id: { $in: ids } }).toArray()).map(
-        profile,
+      const members = await users.find({ _id: { $in: ids } }).toArray();
+      const people = members.map(profile);
+      const byId = new Map(members.map((x) => [x._id, x]));
+      const chats = await Promise.all(
+        list.map(async (r) => {
+          const summary = await extra.summary(u, r);
+          if (!r.owner)
+            summary.shared = r.members.every((id) => {
+              const p = byId.get(id);
+              return (
+                p &&
+                p.typewriter !== false &&
+                p.prefs?.[r._id]?.typing !== false
+              );
+            });
+          return summary;
+        }),
       );
-      const chats = await Promise.all(list.map((r) => extra.summary(u, r)));
       return {
         me: {
           ...profile(u),
@@ -660,9 +674,36 @@ wss.on("connection", (s) => {
         (b.text && !(await extra.typingAllowed(r)))
       )
         return;
+      if (b.touch) {
+        if (
+          !r.owner &&
+          Number.isFinite(b.touch.x) &&
+          Number.isFinite(b.touch.y) &&
+          [b.touch.x, b.touch.y].every((n) => n >= 0 && n <= 1)
+        )
+          push(
+            {
+              type: "touch",
+              room: r._id,
+              uid: s.uid,
+              touch:
+                b.touch.active === true ? { x: b.touch.x, y: b.touch.y } : null,
+            },
+            r.members,
+            s.uid,
+          );
+        return;
+      }
       push(
         {
           type: "typing",
+          cursor:
+            !r.owner && Number.isInteger(b.cursor)
+              ? Math.max(0, Math.min(b.text.length, b.cursor))
+              : undefined,
+          activity: ["voice", "photo"].includes(b.activity)
+            ? b.activity
+            : undefined,
           room: r._id,
           uid: s.uid,
           text: r.owner ? (b.text ? "…" : "") : b.text,
