@@ -10,8 +10,8 @@ android {
         applicationId = 'chat.picochat.client'
         minSdk = 26
         targetSdk = 37
-        versionCode = 3
-        versionName = '0.3'
+        versionCode = 4
+        versionName = '0.4'
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -21,6 +21,7 @@ android {
 }
 
 dependencies {
+    implementation 'org.osmdroid:osmdroid-android:6.1.20'
     implementation platform('androidx.compose:compose-bom:2025.10.01')
     implementation 'androidx.compose.material3:material3'
     implementation 'androidx.compose.material:material-icons-extended:1.7.8'

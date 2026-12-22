@@ -71,6 +71,7 @@ fun Conversation(s: Session, r: Json) {
     var draft by remember { mutableStateOf("") }
     var privateDraft by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var tool by remember { mutableStateOf("") }
     var settings by remember { mutableStateOf(false) }
     var options by remember { mutableStateOf<Json?>(null) }
     var quote by remember { mutableStateOf<Json?>(null) }
@@ -279,6 +280,23 @@ fun Conversation(s: Session, r: Json) {
                             Icon(Icons.Rounded.Add, "更多")
                         }
                         DropdownMenu(menu, { menu = false }) {
+                            listOf(
+                                    "表情" to Icons.Rounded.EmojiEmotions,
+                                    "位置" to Icons.Rounded.LocationOn,
+                                    "天气" to Icons.Rounded.WbSunny,
+                                )
+                                .forEach { (label, icon) ->
+                                    DropdownMenuItem(
+                                        { Text(label) },
+                                        {
+                                            menu = false
+                                            tool = label
+                                        },
+                                        leadingIcon = { Icon(icon, null) },
+                                        enabled = !burn && due == 0L,
+                                    )
+                                }
+
                             DropdownMenuItem(
                                 { Text("图片、视频或文件") },
                                 {
@@ -356,6 +374,11 @@ fun Conversation(s: Session, r: Json) {
             }
         }
     }
+    when (tool) {
+        "天气",
+        "位置" -> PlacePicker(s, r, if (tool == "天气") "weather" else "location") { tool = "" }
+        "表情" -> StickerPicker(s, r) { tool = "" }
+    }
     if (settings) RoomOptions(s, r) { settings = false }
     options?.let { msg -> MessageMenu(s, r, msg, { options = null }, { quote = msg }) }
     if (revealed.isNotEmpty()) {
@@ -391,6 +414,25 @@ private fun Session.action(
 
 @Composable
 private fun Bubble(s: Session, r: Json, m: Json, menu: () -> Unit, reveal: (String) -> Unit) {
+    val text = m.str("text")
+    val file = m.obj("file")
+    val mime = file.str("mime")
+    val visual = mime.startsWith("image/") || mime.startsWith("video/")
+    val links = m.items("links")
+    val widget = m.obj("widget")
+    val place = widget.str("kind") in listOf("weather", "location")
+    val emoji =
+        remember(text) {
+            text.isNotBlank() &&
+                text.codePoints().allMatch {
+                    it in 0x1F000..0x1FAFF ||
+                        it in 0x2600..0x27BF ||
+                        it == 0xFE0F ||
+                        it == 0x200D ||
+                        Character.isWhitespace(it)
+                }
+        }
+    val bare = !m.optBoolean("burn") && (visual || links.isNotEmpty() || emoji || place)
     val from = m.optInt("from")
     val mine = from == s.me.uid
     val haptic = LocalHapticFeedback.current
@@ -442,18 +484,21 @@ private fun Bubble(s: Session, r: Json, m: Json, menu: () -> Unit, reveal: (Stri
                     },
                 ),
             color =
-                if (mine) MaterialTheme.colorScheme.primaryContainer
+                if (bare) androidx.compose.ui.graphics.Color.Transparent
+                else if (mine) MaterialTheme.colorScheme.primaryContainer
                 else MaterialTheme.colorScheme.surfaceContainerHigh,
             shape =
-                RoundedCornerShape(
-                    20.dp,
-                    20.dp,
-                    if (mine) 5.dp else 20.dp,
-                    if (mine) 20.dp else 5.dp,
-                ),
+                if (bare) androidx.compose.ui.graphics.RectangleShape
+                else
+                    RoundedCornerShape(
+                        20.dp,
+                        20.dp,
+                        if (mine) 5.dp else 20.dp,
+                        if (mine) 20.dp else 5.dp,
+                    ),
         ) {
             Column(
-                Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                if (bare) Modifier else Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (r.group && !mine)
@@ -471,8 +516,17 @@ private fun Bubble(s: Session, r: Json, m: Json, menu: () -> Unit, reveal: (Stri
                         maxLines = 2,
                     )
                 if (m.has("file")) Attachment(s, r, m.obj("file"))
-                val links = m.items("links")
-                if (links.firstOrNull()?.optBoolean("only") != true) Text(m.str("text"))
+                if (place) PlaceCard(s, widget)
+                else if (
+                    links.firstOrNull()?.optBoolean("only") != true &&
+                        !(visual && text == "📎 " + file.str("name"))
+                )
+                    Text(
+                        text,
+                        style =
+                            if (emoji) MaterialTheme.typography.headlineLarge
+                            else MaterialTheme.typography.bodyLarge,
+                    )
                 links.forEachIndexed { index, link ->
                     LinkCard(s, r.room, m.str("_id"), index, link)
                 }
@@ -521,9 +575,16 @@ private fun Attachment(s: Session, r: Json, file: Json) {
             } catch (_: Exception) {}
         }
         bytes?.let {
-            AsyncImage(it, file.str("name"), Modifier.widthIn(max = 230.dp).heightIn(max = 220.dp))
+            val size = if (file.optBoolean("sticker")) 130.dp else 230.dp
+            AsyncImage(
+                it,
+                file.str("name"),
+                Modifier.widthIn(max = size).heightIn(max = size).clip(RoundedCornerShape(16.dp)),
+            )
         }
     }
+    val video = file.str("mime").startsWith("video/")
+    if (video) VideoTile(file.str("key")) { load() }
     val save =
         rememberLauncherForActivityResult(
             CreateDocument(file.str("mime").ifEmpty { "application/octet-stream" })
@@ -537,10 +598,15 @@ private fun Attachment(s: Session, r: Json, file: Json) {
                     s.error = "已保存"
                 }
         }
-    TextButton({ save.launch(file.str("name")) }) {
-        Icon(Icons.Rounded.Download, "下载原件")
-        Line(file.str("name"))
-    }
+    if (video || file.str("mime").startsWith("image/"))
+        IconButton({ save.launch(file.str("name")) }, Modifier.size(32.dp)) {
+            Icon(Icons.Rounded.Download, "下载原件", Modifier.size(17.dp))
+        }
+    else
+        TextButton({ save.launch(file.str("name")) }) {
+            Icon(Icons.Rounded.Download, "下载原件")
+            Line(file.str("name"))
+        }
 }
 
 @Composable
@@ -652,7 +718,7 @@ private fun LinkCard(s: Session, room: String, mid: String, index: Int, link: Js
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = .52f))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable { runCatching { opener.openUri(url) }.onFailure { s.error = "无法打开链接" } }
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -693,5 +759,138 @@ private fun LinkCard(s: Session, room: String, mid: String, index: Int, link: Js
                 Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)),
                 contentScale = ContentScale.Crop,
             )
+    }
+}
+
+@Composable
+private fun VideoTile(key: String, load: suspend () -> ByteArray) {
+    val ctx = LocalContext.current
+    var play by remember(key) { mutableStateOf(false) }
+    var path by remember(key) { mutableStateOf<java.io.File?>(null) }
+    var error by remember(key) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    DisposableEffect(key) { onDispose { path?.delete() } }
+    Box(
+        Modifier.size(226.dp, 136.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!play)
+            FilledIconButton({
+                play = true
+                error = false
+                scope.launch {
+                    var temporary: java.io.File? = null
+                    try {
+                        val bytes = load()
+                        withContext(Dispatchers.IO) {
+                            temporary = java.io.File.createTempFile("video-", ".mp4", ctx.cacheDir)
+                            temporary!!.writeBytes(bytes)
+                        }
+                        path = temporary
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        error = true
+                        play = false
+                    } finally {
+                        if (path == null) temporary?.delete()
+                    }
+                }
+            }) {
+                Icon(Icons.Rounded.PlayArrow, "播放视频")
+            }
+        else if (path == null) CircularProgressIndicator()
+        else
+            AndroidView(
+                factory = { context ->
+                    android.widget.VideoView(context).apply {
+                        setMediaController(android.widget.MediaController(context))
+                        setOnErrorListener { _, _, _ ->
+                            error = true
+                            play = false
+                            path?.delete()
+                            path = null
+                            true
+                        }
+                        setVideoPath(path!!.absolutePath)
+                        start()
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+                onRelease = { it.stopPlayback() },
+            )
+        if (error)
+            Text(
+                "无法播放，可下载原件",
+                Modifier.align(Alignment.BottomCenter),
+                style = MaterialTheme.typography.labelSmall,
+            )
+    }
+}
+
+@Composable
+private fun StickerPicker(s: Session, r: Json, close: () -> Unit) {
+    var busy by remember { mutableStateOf(false) }
+    val pick =
+        rememberLauncherForActivityResult(OpenDocument()) { uri ->
+            if (uri != null) {
+                busy = true
+                s.task {
+                    try {
+                        val data = s.upload(uri, avatar = true)
+                        s.api("upload", data.put("sticker", true))
+                        s.sync()
+                    } finally {
+                        busy = false
+                    }
+                }
+            }
+        }
+    Panel("表情", close) {
+        FilledTonalButton({ pick.launch(arrayOf("image/*")) }, enabled = !busy) {
+            Icon(Icons.Rounded.Add, null)
+            Text("添加表情")
+        }
+        if (busy) LinearProgressIndicator()
+        for (row in s.me.items("stickers").asReversed().chunked(4)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (item in row) {
+                    val key = item.str("key")
+                    var data by remember(key) { mutableStateOf<ByteArray?>(null) }
+                    LaunchedEffect(key) {
+                        try {
+                            data =
+                                Base64.decode(
+                                    s.api("download", json("key" to key)).str("data"),
+                                    Base64.DEFAULT,
+                                )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {}
+                    }
+                    AsyncImage(
+                        data,
+                        item.str("name"),
+                        Modifier.weight(1f).aspectRatio(1f).clickable(
+                            enabled = !busy && data != null
+                        ) {
+                            busy = true
+                            s.task {
+                                try {
+                                    s.api("send", json("room" to r.room, "file" to key))
+                                    s.sync()
+                                    close()
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        },
+                    )
+                }
+                if (row.size < 4) Spacer(Modifier.weight((4 - row.size).toFloat()))
+            }
+        }
     }
 }

@@ -153,6 +153,18 @@ fun Password(label: String, value: String, change: (String) -> Unit) {
 fun clock(time: Long): String {
     if (time <= 0) return ""
     val today = android.text.format.DateUtils.isToday(time)
+    if (
+        !today &&
+            android.text.format.DateUtils.isToday(
+                Calendar.getInstance()
+                    .apply {
+                        timeInMillis = time
+                        add(Calendar.DATE, 1)
+                    }
+                    .timeInMillis
+            )
+    )
+        return "昨天"
     return SimpleDateFormat(if (today) "HH:mm" else "MM/dd", Locale.getDefault()).format(Date(time))
 }
 
@@ -397,17 +409,70 @@ private fun Home(s: Session) {
                             ListItem(
                                 { Line(s.title(room)) },
                                 Modifier.animateItem().clickable { s.open(room.room) },
-                                leadingContent = { Avatar(p, s.title(room)) },
+                                colors =
+                                    ListItemDefaults.colors(
+                                        containerColor =
+                                            if (index == 0 && room.pref.optBoolean("pin"))
+                                                MaterialTheme.colorScheme.primaryContainer.copy(
+                                                    alpha = .33f
+                                                )
+                                            else MaterialTheme.colorScheme.surface
+                                    ),
+                                leadingContent = {
+                                    if (room.group && room.str("avatar").isEmpty()) {
+                                        val people = room.ids("members").take(4)
+                                        Column(
+                                            Modifier.clip(RoundedCornerShape(14.dp))
+                                                .background(
+                                                    MaterialTheme.colorScheme
+                                                        .surfaceContainerHighest
+                                                )
+                                                .padding(3.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            people.chunked(2).forEach { pair ->
+                                                Row(
+                                                    Modifier.width(46.dp),
+                                                    horizontalArrangement =
+                                                        Arrangement.spacedBy(
+                                                            2.dp,
+                                                            Alignment.CenterHorizontally,
+                                                        ),
+                                                ) {
+                                                    pair.forEach { Avatar(s.user(it), size = 22) }
+                                                }
+                                            }
+                                        }
+                                    } else Avatar(p, s.title(room))
+                                },
                                 supportingContent = {
                                     Line(
-                                        if (index == 0) room.str("last").ifBlank { p.str("status") }
-                                        else p.str("status")
+                                        if (index == 0) {
+                                            val from = room.optInt("lastFrom")
+                                            val prefix =
+                                                if (room.group && from > 0)
+                                                    room
+                                                        .obj("aliases")
+                                                        .str(from.toString())
+                                                        .ifBlank { s.name(s.user(from)) } + "："
+                                                else ""
+                                            room
+                                                .str("last")
+                                                .takeIf { it.isNotBlank() }
+                                                ?.let { prefix + it }
+                                                ?: if (room.group) "${room.ids("members").size} 位成员"
+                                                else p.str("status")
+                                        } else p.str("status")
                                     )
                                 },
                                 trailingContent = {
                                     if (index == 0)
                                         Column(horizontalAlignment = Alignment.End) {
-                                            Text(clock(room.optLong("time")))
+                                            Text(
+                                                clock(room.optLong("time")),
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                            Spacer(Modifier.height(6.dp))
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
@@ -424,10 +489,24 @@ private fun Home(s: Session) {
                                                         Modifier.size(16.dp),
                                                     )
                                                 if (room.optInt("unread") > 0)
-                                                    Badge { Text(room.str("unread")) }
+                                                    Badge(
+                                                        containerColor =
+                                                            if (room.pref.optBoolean("quiet"))
+                                                                MaterialTheme.colorScheme.outline
+                                                            else MaterialTheme.colorScheme.error
+                                                    ) {
+                                                        Text(
+                                                            if (room.optInt("unread") > 99) "99+"
+                                                            else room.str("unread")
+                                                        )
+                                                    }
                                             }
                                         }
                                 },
+                            )
+                            HorizontalDivider(
+                                Modifier.padding(start = 80.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f),
                             )
                         }
                     }
