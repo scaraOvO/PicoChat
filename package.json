@@ -5,7 +5,7 @@
   "main": "server.mjs",
   "scripts": {
     "test": "node test.mjs",
-    "build": "esbuild web/main.jsx --bundle --minify --outfile=public/app.js",
+    "build": "esbuild web/main.jsx --bundle --minify --loader:.png=dataurl --outfile=public/app.js",
     "windows": "electron-packager windows PicoChat --platform=win32 --arch=x64 --electron-version=45.7.0 --out=dist --overwrite"
   },
   "keywords": [],
@@ -19,6 +19,7 @@
     "image-size": "^2.3.0",
     "ipaddr.js": "^2.5.0",
     "jsqr": "^1.4.0",
+    "leaflet": "^1.9.4",
     "lucide-react": "^1.91.0",
     "mongodb": "^7.10.0",
     "qrcode": "^1.5.4",

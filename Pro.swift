@@ -291,11 +291,18 @@ struct MediaView: View {
     VStack {
       if let data, media.mime.hasPrefix("image/") {
         nativeImage(data).resizable().scaledToFit().frame(
-          maxWidth: small ? 64 : 240, maxHeight: small ? 64 : 240)
+          maxWidth: small ? 64 : media.sticker == true ? 130 : 240,
+          maxHeight: small ? 64 : media.sticker == true ? 130 : 240
+        ).clipShape(RoundedRectangle(cornerRadius: 14))
       }
-      if let player { VideoPlayer(player: player).frame(width: 230, height: 160) }
+      if let player {
+        VideoPlayer(player: player).frame(width: 230, height: 160).clipShape(
+          RoundedRectangle(cornerRadius: 14))
+      }
       if !small, let url {
-        ShareLink(item: url) { Label("保存原件", systemImage: "square.and.arrow.down").font(.caption) }
+        ShareLink(item: url) {
+          Label("保存原件", systemImage: "square.and.arrow.down").labelStyle(.iconOnly).font(.caption)
+        }
       }
       if url == nil { if failed { Text("文件不可用").font(.caption) } else { ProgressView() } }
     }.task(id: media.key) {
@@ -516,6 +523,20 @@ struct ChatBubble: View {
   let pat: (Int) -> Void
   let secretChat: () -> Void
   var mine: Bool { m.from == s.me.uid }
+  var emojiOnly: Bool {
+    let scalars = m.text.unicodeScalars
+    return scalars.contains { $0.properties.isEmoji && $0.value > 127 }
+      && scalars.allSatisfy {
+        $0.properties.isWhitespace || $0.properties.isEmojiPresentation
+          || ($0.properties.isEmoji && $0.value > 127) || $0.value == 0xfe0f || $0.value == 0x200d
+      }
+  }
+  var bare: Bool {
+    guard m.box == nil, m.burn != true else { return false }
+    let mime = m.file?.mime ?? ""
+    return mime.hasPrefix("image/") || mime.hasPrefix("video/") || m.links?.isEmpty == false
+      || emojiOnly || m.widget?.kind == "weather" || m.widget?.kind == "location"
+  }
   var receipt: String {
     let others = r.members.filter { $0 != s.me.uid }
     let t = m.time ?? 0
@@ -585,8 +606,10 @@ struct ChatBubble: View {
           #if os(iOS)
             if m.box != nil {
               Button("打开密聊", systemImage: "lock.shield", action: secretChat)
-            } else if m.links?.first?.only != true && m.spoiler == nil && m.widget == nil {
-              Text(m.text)
+            } else if m.links?.first?.only != true && m.spoiler == nil && m.widget == nil
+              && !(bare && m.file != nil && m.text == "📎 " + (m.file?.name ?? ""))
+            {
+              Text(m.text).font(emojiOnly ? .largeTitle : .body)
             }
           #else
             if m.links?.first?.only != true { Text(m.text) }
@@ -621,39 +644,41 @@ struct ChatBubble: View {
           Text(Date(timeIntervalSince1970: (m.time ?? 0) / 1000), style: .time)
           if mine { Text(receipt) }
         }.font(.caption2).foregroundStyle(.secondary)
-      }.padding(11).modifier(MessageGlass(outgoing: mine, backdrop: r.pref?.background))
-        .contentShape(Rectangle()).onTapGesture(count: 2) {
-          if m.burn != true && m.recalled != true { action("react", ["emoji": "👍"]) }
+      }.padding(bare ? 0 : 11).modifier(
+        MessageGlass(outgoing: mine, bare: bare, backdrop: r.pref?.background)
+      )
+      .contentShape(Rectangle()).onTapGesture(count: 2) {
+        if m.burn != true && m.recalled != true { action("react", ["emoji": "👍"]) }
+      }
+      #if os(iOS)
+        .contextMenu {
+          menu
+        } preview: {
+          VStack(alignment: .leading, spacing: 8) {
+            Text(s.label(s.user(m.from))).font(.caption.bold()).foregroundStyle(.secondary)
+            if let file = m.file, m.box == nil, file.mime.hasPrefix("image/") {
+              MediaView(media: file, room: r.id)
+            }
+            Text(m.text).lineLimit(10)
+          }.padding(18).frame(maxWidth: 320, alignment: .leading).modifier(
+            MessageGlass(outgoing: mine, backdrop: r.pref?.background)
+          ).onAppear { PicoFeedback.tap() }
         }
-        #if os(iOS)
-          .contextMenu {
-            menu
-          } preview: {
-            VStack(alignment: .leading, spacing: 8) {
-              Text(s.label(s.user(m.from))).font(.caption.bold()).foregroundStyle(.secondary)
-              if let file = m.file, m.box == nil, file.mime.hasPrefix("image/") {
-                MediaView(media: file, room: r.id)
-              }
-              Text(m.text).lineLimit(10)
-            }.padding(18).frame(maxWidth: 320, alignment: .leading).modifier(
-              MessageGlass(outgoing: mine, backdrop: r.pref?.background)
-            ).onAppear { PicoFeedback.tap() }
-          }
-        #else
-          .contextMenu { menu }
-        #endif
-        #if os(iOS)
-          .sheet(isPresented: $editing) {
-            NavigationStack {
-              TextEditor(text: $replacement).padding().navigationTitle("编辑消息").toolbar {
-                Button("保存") {
-                  action("edit", ["text": replacement, "edited": originalEdit])
-                  editing = false
-                }.disabled(replacement.isEmpty)
-              }
-            }.presentationDetents([.medium, .large])
-          }
-        #endif
+      #else
+        .contextMenu { menu }
+      #endif
+      #if os(iOS)
+        .sheet(isPresented: $editing) {
+          NavigationStack {
+            TextEditor(text: $replacement).padding().navigationTitle("编辑消息").toolbar {
+              Button("保存") {
+                action("edit", ["text": replacement, "edited": originalEdit])
+                editing = false
+              }.disabled(replacement.isEmpty)
+            }
+          }.presentationDetents([.medium, .large])
+        }
+      #endif
       if !mine { Spacer(minLength: 45) }
     }
   }

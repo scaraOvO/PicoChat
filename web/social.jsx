@@ -1,3 +1,4 @@
+import { PlaceCard, PlacePicker } from "./places.jsx";
 import React, { useState as state, useEffect as effect, useRef } from "react";
 import {
   Mic,
@@ -60,7 +61,9 @@ export function Cards({ activity, send, people, who, run }) {
       <button className="link" onClick={() => set("")}>
         ‹ {kinds[kind][0]}
       </button>
-      {kind === "contact" ? (
+      {["weather", "location"].includes(kind) ? (
+        <PlacePicker key={kind} kind={kind} go={go} />
+      ) : kind === "contact" ? (
         people.map((p) => (
           <button
             className="line"
@@ -101,10 +104,6 @@ export function Cards({ activity, send, people, who, run }) {
             if (kind === "timer") d.end = +new Date(d.end);
             if (kind === "todo")
               d.items = d.value.split("\n").filter((x) => x.trim());
-            if (kind === "location") {
-              d.lat = +d.lat;
-              d.lon = +d.lon;
-            }
             go(d);
           }}
         >
@@ -125,55 +124,6 @@ export function Cards({ activity, send, people, who, run }) {
           )}
           {kind === "timer" && (
             <input type="datetime-local" name="end" required />
-          )}
-          {kind === "weather" && (
-            <input
-              required
-              name="value"
-              maxLength="80"
-              placeholder="此刻天气，如 晴 · 24°C"
-            />
-          )}
-          {kind === "location" && (
-            <>
-              <input
-                required
-                name="lat"
-                type="number"
-                min="-90"
-                max="90"
-                step="any"
-                placeholder="纬度"
-              />
-              <input
-                required
-                name="lon"
-                type="number"
-                min="-180"
-                max="180"
-                step="any"
-                placeholder="经度"
-              />
-              <button
-                type="button"
-                className="link"
-                onClick={(e) => {
-                  const f = e.currentTarget.form;
-                  navigator.geolocation.getCurrentPosition(
-                    (x) => {
-                      f.lat.value = x.coords.latitude;
-                      f.lon.value = x.coords.longitude;
-                    },
-                    () =>
-                      run(() => {
-                        throw Error("请允许定位或填写坐标");
-                      }),
-                  );
-                }}
-              >
-                使用当前位置
-              </button>
-            </>
           )}
           <button className="primary">发送</button>
         </form>
@@ -493,6 +443,7 @@ export function Card({ m, label, run, visit }) {
   const w = m.widget,
     [name, Icon] = kinds[w.kind] || ["卡片", Users],
     update = (d) => api("widget", { room: m.room, mid: m._id, ...d });
+  if (["location", "weather"].includes(w.kind)) return <PlaceCard w={w} />;
   return (
     <section
       className="mini"
@@ -524,16 +475,6 @@ export function Card({ m, label, run, visit }) {
           </label>
         ))}
       {w.kind === "timer" && <Countdown end={w.end} />}
-      {w.kind === "location" && (
-        <a
-          href={"https://maps.apple.com/?ll=" + w.lat + "," + w.lon}
-          target="_blank"
-          rel="noreferrer"
-        >
-          在地图中查看 ↗
-        </a>
-      )}
-      {w.kind === "weather" && <b>{w.value}</b>}
       {w.kind === "music" && m.file.name}
       {m.file && <Player {...{ m, w, update, run }} />}
     </section>

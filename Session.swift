@@ -42,6 +42,7 @@ struct Person: Codable, Identifiable {
 }
 struct Media: Codable, Identifiable {
   let key: String, name: String, mime: String, size: Int
+  var sticker: Bool?
   var id: String { key }
 }
 struct Pref: Codable, Hashable {
@@ -51,6 +52,7 @@ struct Room: Codable, Identifiable, Hashable {
   let room: String, members: [Int], admins: [Int], muted: [Int], owner: Int?, title: String?,
     last: String, time: Double
   var id: String { room }
+  var lastFrom: Int?
   var shared: Bool?
   var unread: Int?, pref: Pref?, created: Double?, days: Int?, lastId: String?,
     read: [String: Double]?, delivered: [String: Double]?, silent: Bool?, avatar: String?,
@@ -64,6 +66,7 @@ struct MessageLink: Codable {
 }
 struct ChatWidget: Codable {
   let kind: String, rev: Int
+  var forecast: Bool?
   var value: String?, title: String?, items: [String]?, done: [Int]?, uid: Int?, editor: Int?,
     lat: Double?, lon: Double?, end: Double?, position: Double?, stamp: Double?, playing: Bool?
 }

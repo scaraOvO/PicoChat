@@ -1,3 +1,8 @@
+import {
+  Pin as PinMark,
+  BellOff as SilentMark,
+  Plus as InviteMark,
+} from "lucide-react";
 import { Appearance, Divider, Keys, Files } from "./desktop.jsx";
 import { cache, Gate, LockSettings, Secret, Touch, swipe } from "./next.jsx";
 import { tok, api, upload } from "./api.js";
@@ -359,7 +364,12 @@ function Attachment({ file, room, sticker = false }) {
     };
   }, [file.key, room, shown]);
   return (
-    <div ref={box} className={sticker ? "sticker" : "attachment"}>
+    <div
+      ref={box}
+      className={
+        sticker ? "sticker" : file.sticker ? "attachment decal" : "attachment"
+      }
+    >
       {url && file.mime.startsWith("image/") && (
         <img src={url} alt={file.name} />
       )}
@@ -367,7 +377,12 @@ function Attachment({ file, room, sticker = false }) {
         <video preload="metadata" controls src={url} />
       )}
       {!sticker && (
-        <a href={url || undefined} download={file.name}>
+        <a
+          href={url || undefined}
+          download={file.name}
+          aria-label={"下载原件 " + file.name}
+          title={file.name}
+        >
           <Download size={14} /> {url ? "下载原件" : "加载中…"}
         </a>
       )}
@@ -1132,30 +1147,50 @@ function App() {
           .map((x) => (
             <button
               key={x.room}
-              className={"row " + (x === r ? "chosen" : "")}
+              className={
+                "row thread " +
+                (x.pref?.pin ? "pinned " : "") +
+                (x === r ? "chosen" : "")
+              }
               onClick={() => go(x.room)}
             >
               {x.avatar ? (
                 <span className="avatar">
                   <img src={x.avatar} />
                 </span>
+              ) : x.title ? (
+                <span className="mosaic">
+                  {x.members.slice(0, 4).map((id) => (
+                    <span key={id}>{avatar(user(id))}</span>
+                  ))}
+                </span>
               ) : (
-                avatar(peer(x), x.title)
+                avatar(peer(x))
               )}
               <div className="grow">
                 <b>{title(x)}</b>
                 <small>
                   {tab
                     ? peer(x).status
-                    : x.last ||
-                      (x.title ? x.members.length + " 位成员" : peer(x).status)}
+                    : x.last
+                      ? (x.title && x.lastFrom
+                          ? (x.aliases?.[x.lastFrom] ||
+                              name(user(x.lastFrom))) + "："
+                          : "") + x.last
+                      : x.title
+                        ? x.members.length + " 位成员"
+                        : peer(x).status}
                 </small>
               </div>
-              <small>
-                {x.pref?.pin ? "📌" : ""}
-                {x.pref?.quiet ? "静音 " : ""}
-                {time(x.time)}
-                {x.unread > 0 && <b className="count">{x.unread}</b>}
+              <small className="thread-info">
+                {stamp(x.time, time)}
+                <span>
+                  {x.pref?.pin && <PinMark size={13} />}
+                  {x.pref?.quiet && <SilentMark size={13} />}
+                  {x.unread > 0 && (
+                    <b className="count">{x.unread > 99 ? "99+" : x.unread}</b>
+                  )}
+                </span>
               </small>
             </button>
           ))}
@@ -1330,6 +1365,7 @@ function App() {
                     id={m._id}
                     className={
                       "bubble " +
+                      layout(m) +
                       (i &&
                       list[i - 1].from === m.from &&
                       m.time - list[i - 1].time < 120000
@@ -1397,7 +1433,19 @@ function App() {
                         🔥 点击查看
                       </button>
                     ) : (
-                      !m.widget && !m.spoiler && !m.links?.[0]?.only && m.text
+                      !m.widget &&
+                      !m.spoiler &&
+                      !m.links?.[0]?.only &&
+                      !(
+                        m.file &&
+                        layout(m) &&
+                        m.text === "📎 " + m.file.name
+                      ) &&
+                      (emojiOnly(m) ? (
+                        <span className="jumbo">{m.text}</span>
+                      ) : (
+                        m.text
+                      ))
                     )}
                     {m.links?.map((link, index) => (
                       <LinkCard
@@ -1929,8 +1977,37 @@ function App() {
                   {x ? label(x) : "所有人"}
                 </button>
               ))}
+            {modal === "邀请成员" && can && (
+              <InvitePicker
+                {...{ friends, r, name, who }}
+                submit={(members) =>
+                  act("manage", { room: rid, cmd: "invite", members }, "已邀请")
+                }
+              />
+            )}
             {modal === "会话设置" && r && (
               <>
+                {r.title && (
+                  <div className="roster">
+                    {r.members.slice(0, can ? 9 : 10).map((id) => (
+                      <button key={id} onClick={() => visit(id)}>
+                        {avatar(user(id))}
+                        <small>{label(id)}</small>
+                      </button>
+                    ))}
+                    {can && (
+                      <button
+                        aria-label="邀请成员"
+                        onClick={() => open("邀请成员")}
+                      >
+                        <span className="invite-plus">
+                          <InviteMark />
+                        </span>
+                        <small>邀请</small>
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div className="actions">
                   {!r.title && (
                     <button onClick={() => visit(peer(r).uid)}>
@@ -2332,50 +2409,42 @@ function App() {
               <>
                 {r.title ? (
                   <>
-                    {r.members.map((uid) => (
-                      <div key={uid} className="line">
-                        {who(user(uid))}
-                        <small>
-                          {r.owner === uid
-                            ? "群主"
-                            : r.admins.includes(uid)
-                              ? "管理员"
-                              : ""}
-                          {r.muted.includes(uid) && " · 禁言"}
-                        </small>
-                        {uid !== me.uid &&
-                          uid !== r.owner &&
-                          (owner || (can && !r.admins.includes(uid))) && (
-                            <>
-                              {owner && (
-                                <button onClick={() => manage("admin", uid)}>
-                                  {r.admins.includes(uid) ? "撤职" : "设管理"}
+                    <details className="all-members">
+                      <summary>全部成员 · {r.members.length}</summary>
+                      {r.members.map((uid) => (
+                        <div key={uid} className="line">
+                          {who(user(uid))}
+                          <small>
+                            {r.owner === uid
+                              ? "群主"
+                              : r.admins.includes(uid)
+                                ? "管理员"
+                                : ""}
+                            {r.muted.includes(uid) && " · 禁言"}
+                          </small>
+                          {uid !== me.uid &&
+                            uid !== r.owner &&
+                            (owner || (can && !r.admins.includes(uid))) && (
+                              <>
+                                {owner && (
+                                  <button onClick={() => manage("admin", uid)}>
+                                    {r.admins.includes(uid) ? "撤职" : "设管理"}
+                                  </button>
+                                )}
+                                <button onClick={() => manage("mute", uid)}>
+                                  {r.muted.includes(uid) ? "解禁" : "禁言"}
                                 </button>
-                              )}
-                              <button onClick={() => manage("mute", uid)}>
-                                {r.muted.includes(uid) ? "解禁" : "禁言"}
-                              </button>
-                              <button
-                                className="danger"
-                                onClick={() => manage("kick", uid)}
-                              >
-                                移出
-                              </button>
-                            </>
-                          )}
-                      </div>
-                    ))}
-                    {can &&
-                      friends
-                        .filter((u) => !r.members.includes(u.uid))
-                        .map((u) => (
-                          <button
-                            key={u.uid}
-                            onClick={() => manage("invite", u.uid)}
-                          >
-                            邀请 {name(u)}
-                          </button>
-                        ))}
+                                <button
+                                  className="danger"
+                                  onClick={() => manage("kick", uid)}
+                                >
+                                  移出
+                                </button>
+                              </>
+                            )}
+                        </div>
+                      ))}
+                    </details>
                   </>
                 ) : (
                   <>
@@ -2610,5 +2679,87 @@ function LiveText({ v }) {
       )}
       {v.text.slice(p)}
     </>
+  );
+}
+
+function stamp(t, time) {
+  const date = new Date(t),
+    today = new Date();
+  if (date.toDateString() === today.toDateString()) return time(t);
+  today.setDate(today.getDate() - 1);
+  return date.toDateString() === today.toDateString()
+    ? "昨天"
+    : date.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+}
+function emojiOnly(m) {
+  return (
+    !m.file &&
+    !m.widget &&
+    m.text?.trim() &&
+    /^(?:\p{Extended_Pictographic}|\p{Emoji_Presentation}|\p{Emoji_Modifier}|\uFE0F|\u200D|\s)+$/u.test(
+      m.text,
+    )
+  );
+}
+function layout(m) {
+  return !m.box &&
+    !m.burn &&
+    (/^(image|video)\//.test(m.file?.mime) ||
+      m.links?.length ||
+      emojiOnly(m) ||
+      ["location", "weather"].includes(m.widget?.kind))
+    ? "bare "
+    : "";
+}
+function InvitePicker({ friends, r, name, who, submit }) {
+  const [selected, set] = state([]),
+    [q, search] = state("");
+  const list = friends.filter(
+    (p) =>
+      !r.members.includes(p.uid) &&
+      [name(p), p.nick, p.name, p.uid]
+        .join(" ")
+        .toLowerCase()
+        .includes(q.trim().toLowerCase()),
+  );
+  return (
+    <div className="place-form">
+      <input
+        autoFocus
+        placeholder="搜索好友"
+        value={q}
+        onChange={(e) => search(e.target.value)}
+      />
+      <div className="candidates">
+        {list.map((p) => (
+          <label key={p.uid} className="line">
+            {who(p)}
+            <input
+              type="checkbox"
+              checked={selected.includes(p.uid)}
+              disabled={
+                !selected.includes(p.uid) &&
+                selected.length + r.members.length >= 200
+              }
+              onChange={(e) =>
+                set(
+                  e.target.checked
+                    ? [...selected, p.uid]
+                    : selected.filter((id) => id !== p.uid),
+                )
+              }
+            />
+          </label>
+        ))}
+        {!list.length && <small>没有可邀请的好友</small>}
+      </div>
+      <button
+        className="primary"
+        disabled={!selected.length}
+        onClick={() => submit(selected)}
+      >
+        邀请 · {selected.length}
+      </button>
+    </div>
   );
 }

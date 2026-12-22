@@ -103,7 +103,10 @@ export async function createCard(msg, w, { rooms, users, str, check }) {
         card.lat = w.lat;
         card.lon = w.lon;
       }
-      if (kind === "weather") card.value = str(w.value, 80);
+      if (kind === "weather") {
+        card.value = str(w.value, 80);
+        if (w.forecast === true) card.forecast = true;
+      }
     }
   }
   msg.widget = card;

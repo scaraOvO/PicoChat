@@ -230,8 +230,13 @@ struct Root: View {
             if let avatar = r.avatar {
               Avatar(p: Person(uid: 0, nick: r.title ?? "", avatar: avatar))
             } else if r.owner != nil {
-              Image(systemName: "person.3.fill").frame(width: 40, height: 40).background(
-                .teal.opacity(0.18), in: Circle())
+              LazyVGrid(
+                columns: Array(repeating: GridItem(.fixed(19), spacing: 2), count: 2), spacing: 2
+              ) {
+                ForEach(r.members.prefix(4), id: \.self) { uid in Avatar(p: s.user(uid), size: 19) }
+              }.frame(width: 42, height: 42).background(
+                .quaternary, in: RoundedRectangle(cornerRadius: 11)
+              ).accessibilityHidden(true)
             } else {
               Avatar(p: s.peer(r))
             }
@@ -244,14 +249,18 @@ struct Root: View {
                   Text(
                     Calendar.current.isDateInToday(date)
                       ? date.formatted(date: .omitted, time: .shortened)
-                      : date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
+                      : Calendar.current.isDateInYesterday(date)
+                        ? "昨天" : date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
                   )
                   .font(.caption).foregroundStyle(.secondary).fixedSize()
                 }
               }
               HStack(spacing: 5) {
                 Text(
-                  friends || r.last.isEmpty ? (r.owner == nil ? s.peer(r).status : "群聊") : r.last
+                  friends || r.last.isEmpty
+                    ? (r.owner == nil ? s.peer(r).status : "\(r.members.count) 位成员")
+                    : (r.owner != nil ? (r.lastFrom.map { s.member($0, r) + "：" } ?? "") : "")
+                      + r.last
                 )
                 .font(.subheadline).lineLimit(1)
                 Spacer(minLength: 0)
@@ -268,6 +277,25 @@ struct Root: View {
               }.foregroundStyle(.secondary)
             }
           }.padding(.vertical, 5)
+        }
+        .listRowBackground(!friends && r.pref?.pin == true ? Color.teal.opacity(0.08) : nil)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+          if !friends {
+            Button {
+              s.pref(r, ["pin": r.pref?.pin != true])
+            } label: {
+              Label(
+                r.pref?.pin == true ? "取消置顶" : "置顶",
+                systemImage: r.pref?.pin == true ? "pin.slash" : "pin")
+            }.tint(.teal)
+            Button {
+              s.pref(r, ["quiet": r.pref?.quiet != true])
+            } label: {
+              Label(
+                r.pref?.quiet == true ? "恢复提醒" : "免打扰",
+                systemImage: r.pref?.quiet == true ? "bell" : "bell.slash")
+            }.tint(.indigo)
+          }
         }
       }
     }
@@ -786,6 +814,7 @@ struct GlassBar: ViewModifier {
 
 struct MessageGlass: ViewModifier {
   var outgoing = false
+  var bare = false
   var radius: CGFloat = 18
   var backdrop: String? = nil
   @Environment(\.colorScheme) private var scheme
@@ -802,7 +831,9 @@ struct MessageGlass: ViewModifier {
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
     let tint = color
-    if reduce {
+    if bare {
+      content
+    } else if reduce {
       content.background(tint, in: shape).background(
         scheme == .dark ? Color.black : Color.white, in: shape)
     } else if #available(iOS 26, macOS 26, *) {

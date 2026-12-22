@@ -581,6 +581,7 @@ struct Chat: View {
   }
 }
 struct RoomSettings: View {
+  @State private var inviting = false
   @Environment(Session.self) var s
   @Environment(\.dismiss) var dismiss
   let r: Room
@@ -591,6 +592,30 @@ struct RoomSettings: View {
   @State var target = 0
   var body: some View {
     Form {
+      if r.owner != nil {
+        Section {
+          LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 14) {
+            ForEach(r.members.prefix(can ? 9 : 10), id: \.self) { uid in
+              VStack(spacing: 5) {
+                Avatar(p: s.user(uid))
+                Text(s.member(uid, r)).lineLimit(1).font(.caption)
+              }
+            }
+            if can {
+              Button {
+                inviting = true
+              } label: {
+                VStack(spacing: 5) {
+                  Image(systemName: "plus").frame(width: 40, height: 40).overlay(
+                    RoundedRectangle(cornerRadius: 12).stroke(
+                      style: StrokeStyle(lineWidth: 1, dash: [4])))
+                  Text("邀请").font(.caption)
+                }
+              }.buttonStyle(.borderless).accessibilityLabel("邀请成员")
+            }
+          }.padding(.vertical, 6)
+        }
+      }
       ChatOptions(r: r)
       if r.title == nil {
         #if os(iOS)
@@ -608,44 +633,37 @@ struct RoomSettings: View {
           Icon("checkmark", "保存") { manage("note") }
         }
       } else {
-        ForEach(r.members, id: \.self) { uid in
-          HStack {
-            PersonRow(p: s.user(uid))
-            if uid == r.owner {
-              Image(systemName: "crown.fill")
-            } else if r.admins.contains(uid) {
-              Image(systemName: "shield.fill")
-            }
-            if r.muted.contains(uid) { Image(systemName: "mic.slash") }
-            if uid != s.me.uid && uid != r.owner && (owner || can && !r.admins.contains(uid)) {
-              Menu {
-                if owner {
-                  Button(r.admins.contains(uid) ? "撤销管理员" : "设为管理员") { manage("admin", uid) }
-                }
-                Button(r.muted.contains(uid) ? "解除禁言" : "禁言") { manage("mute", uid) }
-                Button("禁言 1 小时") { s.group(r, "timed", ["uid": uid, "minutes": 60]) }
-                if owner {
-                  Button("转让群主") {
-                    target = uid
-                    confirm = "transfer"
+        DisclosureGroup("全部成员 · \(r.members.count)") {
+          ForEach(r.members, id: \.self) { uid in
+            HStack {
+              PersonRow(p: s.user(uid))
+              if uid == r.owner {
+                Image(systemName: "crown.fill")
+              } else if r.admins.contains(uid) {
+                Image(systemName: "shield.fill")
+              }
+              if r.muted.contains(uid) { Image(systemName: "mic.slash") }
+              if uid != s.me.uid && uid != r.owner && (owner || can && !r.admins.contains(uid)) {
+                Menu {
+                  if owner {
+                    Button(r.admins.contains(uid) ? "撤销管理员" : "设为管理员") { manage("admin", uid) }
                   }
-                }
-                Button("移出群聊", role: .destructive) {
-                  target = uid
-                  confirm = "kick"
-                }
-              } label: {
-                Image(systemName: "ellipsis.circle")
-              }.fixedSize()
-            }
-          }
-        }
-        if can {
-          ForEach(s.friends.filter { !r.members.contains($0.uid) }) { p in
-            Button {
-              manage("invite", p.uid)
-            } label: {
-              Label(s.label(p), systemImage: "person.badge.plus")
+                  Button(r.muted.contains(uid) ? "解除禁言" : "禁言") { manage("mute", uid) }
+                  Button("禁言 1 小时") { s.group(r, "timed", ["uid": uid, "minutes": 60]) }
+                  if owner {
+                    Button("转让群主") {
+                      target = uid
+                      confirm = "transfer"
+                    }
+                  }
+                  Button("移出群聊", role: .destructive) {
+                    target = uid
+                    confirm = "kick"
+                  }
+                } label: {
+                  Image(systemName: "ellipsis.circle")
+                }.fixedSize()
+              }
             }
           }
         }
@@ -654,15 +672,17 @@ struct RoomSettings: View {
       Button(r.owner == nil ? "删除好友" : owner ? "解散群聊" : "退出群聊", role: .destructive) {
         confirm = r.owner == nil || owner ? "delete" : "leave"
       }
-    }.onAppear { note = s.me.notes?[String(s.peer(r).uid)] ?? "" }
-      .confirmationDialog(
-        "确认操作？", isPresented: Binding(get: { !confirm.isEmpty }, set: { if !$0 { confirm = "" } }),
-        presenting: confirm
-      ) { cmd in
-        Button(cmd == "transfer" ? "确认转让群主" : "确认", role: .destructive) {
-          if cmd == "transfer" { s.group(r, cmd, ["uid": target]) } else { manage(cmd, target) }
-        }
+    }.sheet(isPresented: $inviting) { InvitePeople(r: r) }.onAppear {
+      note = s.me.notes?[String(s.peer(r).uid)] ?? ""
+    }
+    .confirmationDialog(
+      "确认操作？", isPresented: Binding(get: { !confirm.isEmpty }, set: { if !$0 { confirm = "" } }),
+      presenting: confirm
+    ) { cmd in
+      Button(cmd == "transfer" ? "确认转让群主" : "确认", role: .destructive) {
+        if cmd == "transfer" { s.group(r, cmd, ["uid": target]) } else { manage(cmd, target) }
       }
+    }
   }
   func manage(_ cmd: String, _ uid: Int = 0) {
     s.run {
@@ -670,5 +690,54 @@ struct RoomSettings: View {
         cmd == "clear" ? "clear" : "manage", ["room": r.id, "cmd": cmd, "uid": uid, "note": note])
       if ["note", "delete", "leave", "clear"].contains(cmd) { dismiss() }
     }
+  }
+}
+
+private struct InvitePeople: View {
+  @Environment(Session.self) var s
+  @Environment(\.dismiss) var dismiss
+  let r: Room
+  @State private var selected = Set<Int>()
+  @State private var search = ""
+  @State private var busy = false
+  var body: some View {
+    let options = s.friends.filter { p in
+      !r.members.contains(p.uid)
+        && (search.isEmpty
+          || [s.label(p), p.name, p.nick, String(p.uid)].joined(separator: " ")
+            .localizedCaseInsensitiveContains(search))
+    }
+    NavigationStack {
+      List(options) { p in
+        Button {
+          if selected.contains(p.uid) { selected.remove(p.uid) } else { selected.insert(p.uid) }
+        } label: {
+          HStack {
+            PersonRow(p: p)
+            Spacer()
+            Image(systemName: selected.contains(p.uid) ? "checkmark.circle.fill" : "circle")
+              .foregroundStyle(Color.teal)
+          }
+        }
+        .buttonStyle(.plain).disabled(
+          !selected.contains(p.uid) && selected.count + r.members.count >= 200)
+      }.searchable(text: $search, prompt: "搜索好友")
+        .overlay { if options.isEmpty { Text("没有可邀请的好友").foregroundStyle(.secondary) } }
+        .navigationTitle("邀请成员")
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+          ToolbarItem(placement: .confirmationAction) {
+            Button("邀请 (\(selected.count))") {
+              busy = true
+              s.run {
+                defer { busy = false }
+                try await s.modify(
+                  "manage", ["cmd": "invite", "room": r.id, "members": Array(selected)])
+                dismiss()
+              }
+            }.disabled(selected.isEmpty)
+          }
+        }
+    }.disabled(busy)
   }
 }

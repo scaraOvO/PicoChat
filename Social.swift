@@ -3,6 +3,8 @@
   import PhotosUI
   import AVFoundation
   import CoreImage
+  import MapKit
+  import Combine
 
   struct FriendScan: View {
     @Environment(Session.self) var s
@@ -108,8 +110,6 @@
     let send: ([String: Any]) -> Void
     @State private var value = ""
     @State private var name = ""
-    @State private var lat = ""
-    @State private var lon = ""
     @State private var end = Date().addingTimeInterval(3600)
     @State private var picking = false
     @State private var busy = false
@@ -216,27 +216,14 @@
               post("todo", ["items": value.split(separator: "\n").map(String.init)])
             }
           }.disabled(title == "共享待办" && value.isEmpty)
+        case "天气", "位置":
+          PlaceComposer(weather: title == "天气", post: post)
         default:
-          TextField(title == "倒计时" ? "事件名称" : "地点", text: $name)
-          if title == "倒计时" {
-            DatePicker("目标时间", selection: $end, in: Date()...)
-          } else if title == "天气" {
-            TextField("此刻天气，如 晴 · 24°C", text: $value)
-          } else {
-            TextField("纬度", text: $lat).keyboardType(.numbersAndPunctuation)
-            TextField("经度", text: $lon).keyboardType(.numbersAndPunctuation)
-          }
+          TextField("事件名称", text: $name)
+          DatePicker("目标时间", selection: $end, in: Date()...)
           Button("发送") {
-            if title == "倒计时" {
-              post("timer", ["title": name, "end": Int(end.timeIntervalSince1970 * 1000)])
-            } else if title == "天气" {
-              post("weather", ["title": name, "value": value])
-            } else if let x = Double(lat), let y = Double(lon) {
-              post("location", ["title": name, "lat": x, "lon": y])
-            }
-          }.disabled(
-            name.isEmpty || (title == "位置" && (Double(lat) == nil || Double(lon) == nil))
-              || (title == "天气" && value.isEmpty))
+            post("timer", ["title": name, "end": Int(end.timeIntervalSince1970 * 1000)])
+          }.disabled(name.isEmpty)
         }
         if busy { ProgressView() }
       }.disabled(busy).onDisappear {
@@ -301,13 +288,24 @@
             }
           }
         case "weather":
-          Label(w.title ?? "", systemImage: "cloud.sun")
-          Text(w.value ?? "").font(.headline)
+          WeatherPanel(title: w.title ?? "天气", value: w.value ?? "", forecast: w.forecast == true)
         case "location":
           if let x = w.lat, let y = w.lon,
             let url = URL(string: "https://maps.apple.com/?ll=\(x),\(y)")
           {
-            Link(destination: url) { Label(w.title ?? "位置", systemImage: "mappin.and.ellipse") }
+            let center = CLLocationCoordinate2D(latitude: x, longitude: y)
+            VStack(alignment: .leading, spacing: 0) {
+              Map(
+                initialPosition: .region(
+                  MKCoordinateRegion(
+                    center: center, latitudinalMeters: 900, longitudinalMeters: 900)),
+                interactionModes: []
+              ) { Marker(w.title ?? "位置", coordinate: center).tint(.teal) }.frame(height: 160)
+              Link(destination: url) {
+                Label(w.title ?? "位置", systemImage: "arrow.up.right.square").lineLimit(2).padding(
+                  10)
+              }
+            }.background(.regularMaterial).clipShape(RoundedRectangle(cornerRadius: 16))
           }
         case "voice", "music": AudioCard(w: w, m: m, update: update)
         default: Text(m.text)
@@ -808,4 +806,161 @@
       }
     }
   }
+  @MainActor
+  private final class PointLocator: NSObject, ObservableObject,
+    @preconcurrency CLLocationManagerDelegate
+  {
+    private let manager = CLLocationManager()
+    @Published var point: CLLocationCoordinate2D?
+    @Published var fixID = UUID()
+    @Published var error = ""
+    @Published var locating = false
+    func locate() {
+      error = ""
+      locating = true
+      manager.delegate = self
+      manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+      if manager.authorizationStatus == .notDetermined {
+        manager.requestWhenInUseAuthorization()
+      } else {
+        request()
+      }
+    }
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+      if locating && manager.authorizationStatus != .notDetermined { request() }
+    }
+    func request() {
+      switch manager.authorizationStatus {
+      case .authorizedAlways, .authorizedWhenInUse: manager.requestLocation()
+      default: failed()
+      }
+    }
+    func failed() {
+      locating = false
+      error = "无法定位，请在地图上选点"
+    }
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+      if locating { failed() }
+    }
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+      guard locating, let position = locations.last else { return }
+      locating = false
+      point = position.coordinate
+      fixID = UUID()
+    }
+  }
+  private struct WeatherPanel: View {
+    let title: String, value: String, forecast: Bool
+    var body: some View {
+      let fields = forecast ? value.components(separatedBy: " · ") : [value]
+      VStack(alignment: .leading, spacing: 6) {
+        Text(title).font(.headline)
+        Text(fields.first ?? "")
+        if fields.count > 1 { Text(fields[1]).font(.largeTitle.weight(.medium)) }
+        if fields.count > 2 { Text(fields.dropFirst(2).joined(separator: " · ")).font(.caption) }
+        if forecast, let url = URL(string: "https://open-meteo.com/") {
+          Link("Open-Meteo ↗", destination: url).font(.caption2).tint(.white).buttonStyle(
+            .borderless)
+        }
+      }.frame(maxWidth: .infinity, alignment: .leading).padding().foregroundStyle(.white)
+        .background(
+          LinearGradient(
+            colors: [Color(pico: "#21508b"), Color(pico: "#247589")], startPoint: .topLeading,
+            endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 16))
+    }
+  }
+  private struct PlaceComposer: View {
+    @Environment(Session.self) var s
+    let weather: Bool
+    let post: (String, [String: Any]) -> Void
+    @StateObject private var locator = PointLocator()
+    @State private var camera: MapCameraPosition = .region(
+      MKCoordinateRegion(
+        center: .init(latitude: 35, longitude: 105),
+        span: .init(latitudeDelta: 32, longitudeDelta: 46)))
+    @State private var name = ""
+    @State private var value = ""
+    @State private var manual = ""
+    @State private var failed = false
+    @State private var query = UUID()
+    var title: String {
+      let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
+      return text.isEmpty ? (weather ? "当地天气" : "位置") : text
+    }
+    func refresh() {
+      value = ""
+      manual = ""
+      failed = false
+      query = UUID()
+    }
+    var body: some View {
+      MapReader { proxy in
+        Map(position: $camera, interactionModes: [.pan, .zoom]) {
+          if let point = locator.point { Marker(title, coordinate: point).tint(.teal) }
+        }.onTapGesture { location in
+          if let point = proxy.convert(location, from: .local) {
+            locator.locating = false
+            locator.error = ""
+            locator.point = point
+            refresh()
+          }
+        }
+      }.frame(height: 240).clipShape(RoundedRectangle(cornerRadius: 14))
+      Button {
+        locator.locate()
+      } label: {
+        Label(locator.locating ? "定位中…" : "当前位置", systemImage: "location.fill")
+      }.disabled(locator.locating)
+        .onChange(of: locator.fixID) { _, _ in
+          refresh()
+          if let p = locator.point {
+            camera = .region(
+              MKCoordinateRegion(center: p, latitudinalMeters: 1400, longitudinalMeters: 1400))
+          }
+        }
+      if !locator.error.isEmpty { Text(locator.error).foregroundStyle(.secondary) }
+      if locator.point == nil { Text("轻点地图选点").font(.caption).foregroundStyle(.secondary) }
+      TextField("地点名称（选填）", text: $name)
+      if let point = locator.point {
+        if weather {
+          if failed {
+            TextField("手动填写天气", text: $manual)
+            Button("重新获取天气") { refresh() }
+          } else if value.isEmpty {
+            ProgressView("获取天气中…")
+          } else {
+            WeatherPanel(title: title, value: value, forecast: true)
+          }
+        }
+        Button("发送") {
+          if weather {
+            post(
+              "weather", ["title": title, "value": failed ? manual : value, "forecast": !failed])
+          } else {
+            post("location", ["title": title, "lat": point.latitude, "lon": point.longitude])
+          }
+        }.disabled(
+          locator.locating
+            || (weather && value.isEmpty
+              && manual.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        )
+        .task(id: query) {
+          guard weather else { return }
+          do {
+            try await Task.sleep(for: .milliseconds(350))
+            let data = try await s.json(
+              "weather",
+              [
+                "lat": (point.latitude * 100).rounded() / 100,
+                "lon": (point.longitude * 100).rounded() / 100,
+              ])
+            try Task.checkCancellation()
+            value = data["value"] as? String ?? ""
+            failed = value.isEmpty
+          } catch { if !Task.isCancelled { failed = true } }
+        }
+      }
+    }
+  }
+
 #endif

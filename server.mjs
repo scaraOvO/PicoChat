@@ -117,7 +117,7 @@ app.use((req, res, next) => {
   res.set({
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy":
-      "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
+      "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: https://tile.openstreetmap.org; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
     "Cache-Control": "no-store",
   });
   next();
@@ -411,14 +411,33 @@ async function action(op, b, u, token) {
         check(!owner, "群主请先解散群聊");
         changes = { $pull: { members: uid, admins: uid, muted: uid } };
       } else if (b.cmd === "invite") {
-        await target();
+        const ids = b.members ?? [t];
         check(
           (owner || admin) &&
-            r.members.length < 200 &&
-            !r.members.includes(t) &&
-            (await rooms.findOne({ _id: pair(uid, t) })),
+            Array.isArray(ids) &&
+            ids.length > 0 &&
+            ids.length + r.members.length <= 200 &&
+            ids.every((x) => Number.isSafeInteger(x) && !r.members.includes(x)),
+          "请检查群权限和人数",
         );
-        changes = { $addToSet: { members: t }, $pull: { waiting: t } };
+        check(
+          (await rooms.countDocuments({
+            _id: { $in: ids.map((x) => pair(uid, x)) },
+          })) === ids.length,
+          "只能邀请未入群的好友",
+        );
+        check(
+          (await users.countDocuments({
+            _id: { $in: ids },
+            banned: { $ne: true },
+          })) === ids.length,
+          "成员不可用",
+        );
+        changes = {
+          $addToSet: { members: { $each: ids } },
+          $pull: { waiting: { $in: ids } },
+        };
+        r.members.push(...ids);
       } else {
         check(
           t !== uid &&
@@ -442,7 +461,12 @@ async function action(op, b, u, token) {
         }
       }
       if (changes && r.owner) {
-        changes.$push = { log: extra.audit(uid, b.cmd, t) };
+        const log = extra.audit(uid, b.cmd, t);
+        if (b.cmd === "invite" && b.members)
+          log.$each = b.members.map(
+            (id) => extra.audit(uid, b.cmd, id).$each[0],
+          );
+        changes.$push = { log };
         if (["mute", "kick", "leave", "admin"].includes(b.cmd)) {
           const member = b.cmd === "leave" ? uid : t;
           changes.$unset = { ["until." + member]: 1 };
@@ -565,6 +589,75 @@ const extra = await features({
   verify: async (u, p) =>
     timingSafeEqual(await hash(p, u.salt), u.password.buffer),
 });
+const weatherCache = new Map();
+app.post(
+  "/api/weather",
+  rateLimit({
+    windowMs: 60000,
+    limit: 60,
+    message: { error: "稍后再查询天气" },
+  }),
+  async (req, res) => {
+    await auth(req.get("Authorization")?.replace(/^Bearer /, "") || "");
+    const { lat, lon } = req.body;
+    check(
+      Number.isFinite(lat) &&
+        Number.isFinite(lon) &&
+        Math.abs(lat) <= 90 &&
+        Math.abs(lon) <= 180,
+      "坐标无效",
+      400,
+    );
+    const query = new URLSearchParams({
+      latitude: lat.toFixed(2),
+      longitude: lon.toFixed(2),
+      current:
+        "temperature_2m,weather_code,relative_humidity_2m,wind_speed_10m",
+    }).toString();
+    const cached = weatherCache.get(query);
+    if (cached?.expires > Date.now()) return res.json(cached.card);
+    try {
+      const result = await fetch(
+        "https://api.open-meteo.com/v1/forecast?" + query,
+        { signal: AbortSignal.timeout(8000), redirect: "error" },
+      );
+      const {
+        temperature_2m: t,
+        weather_code: c,
+        relative_humidity_2m: h,
+        wind_speed_10m: w,
+      } = (await result.json()).current;
+      if (!result.ok || ![t, c, h, w].every(Number.isFinite)) throw Error();
+      const label =
+        c === 0
+          ? "☀️ 晴"
+          : c === 1
+            ? "🌤️ 大部晴朗"
+            : c === 2
+              ? "⛅ 多云"
+              : c === 3
+                ? "☁️ 阴"
+                : c <= 48
+                  ? "🌫️ 雾"
+                  : c >= 95
+                    ? "⛈️ 雷暴"
+                    : (c >= 71 && c <= 77) || c === 85 || c === 86
+                      ? "🌨️ 雪"
+                      : c < 60
+                        ? "🌦️ 毛毛雨"
+                        : "🌧️ 雨";
+      const card = {
+        value: label + " · " + t + "°C · 湿度 " + h + "% · 风速 " + w + " km/h",
+      };
+      if (weatherCache.size >= 512)
+        weatherCache.delete(weatherCache.keys().next().value);
+      weatherCache.set(query, { expires: Date.now() + 600000, card });
+      res.json(card);
+    } catch {
+      check(false, "暂时无法获取天气，请重试", 503);
+    }
+  },
+);
 // Keep external I/O outside the ordered chat queue. Only resolve links from visible messages.
 app.post(
   "/api/preview",

@@ -152,6 +152,17 @@ try {
   await a.call("password", { old: a.password, password: "NewPassword7" });
   await assert.rejects(api(token, "state"));
   assert.equal((await a.call("devices")).devices.length, 1);
+  await a.call("request", { uid: c.uid });
+  await c.call("respond", { uid: a.uid, accept: true });
+  const other = await a.call("group", { title: "Invite", members: [b.uid] });
+  const invite = (x, members) =>
+    x.call("manage", { room: other.room, cmd: "invite", members });
+  await assert.rejects(invite(b, [c.uid]));
+  await assert.rejects(invite(a, [c.uid, b.uid]));
+  await assert.rejects(invite(a, [c.uid, c.uid]));
+  await invite(a, [c.uid]);
+  assert.equal((await state(c, other.room)).members.length, 3);
+  assert.equal((await a.call("groupInfo", other)).log.at(-1).target, c.uid);
   console.log("PicoChat Pro integration OK");
 } finally {
   for (const x of [a, b, c]) x.ws.close();

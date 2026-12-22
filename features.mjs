@@ -90,6 +90,7 @@ export async function features({
     ]);
     if (!r.owner) stream(rid).days = days;
     const { log, invite, waiting, ...safe } = r;
+    const link = last && linksFor(last)[0];
     return {
       ...safe,
       room: rid,
@@ -98,7 +99,19 @@ export async function features({
       unread,
       days: days.length,
       waiting: manager(r, uid) ? waiting || [] : [],
-      last: last?.burn ? "[阅后即焚]" : last?.text || "",
+      lastFrom: last?.from,
+      last: last?.burn
+        ? "[阅后即焚]"
+        : last?.text?.startsWith("📎 ") && last.file?.mime.startsWith("image/")
+          ? last.file.sticker
+            ? "[表情]"
+            : "[图片]"
+          : last?.text?.startsWith("📎 ") &&
+              last.file?.mime.startsWith("video/")
+            ? "[视频]"
+            : link?.only
+              ? "[链接] " + link.host
+              : last?.text || "",
       time: last?.time || r.created,
     };
   }
@@ -385,7 +398,13 @@ export async function features({
         else if (mime === "video/mp4" && /\.m4a$/i.test(name))
           mime = "audio/mp4";
         check(![".", ".."].includes(name));
-        const file = { key, name, mime, size: buf.length };
+        const file = {
+          key,
+          name,
+          mime,
+          size: buf.length,
+          ...(b.sticker ? { sticker: true } : {}),
+        };
         const used = await assets
           .aggregate([
             { $match: { uid } },

@@ -39,6 +39,24 @@ try {
     await a.getByLabel("更多功能").click();
     await a.locator(".modal").getByText(tool, { exact: true }).click();
   };
+  await menu("位置");
+  await a.locator(".geo-map.picker").click({ position: { x: 150, y: 135 } });
+  await a.locator(".place-form .primary").click();
+  await b.locator(".bare .place .geo-map").waitFor();
+  await a.context().grantPermissions(["geolocation"]);
+  await a.context().setGeolocation({ latitude: 31.2322, longitude: 121.4721 });
+  await a.route("**/api/weather", (route) => {
+    const { lat, lon } = route.request().postDataJSON();
+    if (lat !== 31.23 || lon !== 121.47) throw Error("Unexpected coordinates");
+    return route.fulfill({
+      json: { value: "晴 · 21°C · 湿度 50% · 风速 10 km/h" },
+    });
+  });
+  await menu("天气");
+  await a.getByText("当前位置", { exact: true }).click();
+  await a.locator(".place-form .sky").waitFor();
+  await a.locator(".place-form .primary").click();
+  await b.locator(".bare .degree", { hasText: "21°C" }).waitFor();
   await menu("剧透");
   await a.locator("footer input").fill("谜底");
   await a.getByTitle("发送", { exact: true }).click();
@@ -119,13 +137,11 @@ try {
   await a.getByText(/主页 · 好友码/).click();
   const qr = await a.locator(".home img[alt=好友码]").getAttribute("src");
   await b.getByTitle("添加好友").click();
-  await b
-    .locator(".modal input[type=file]")
-    .setInputFiles({
-      name: "qr.png",
-      mimeType: "image/png",
-      buffer: Buffer.from(qr.split(",")[1], "base64"),
-    });
+  await b.locator(".modal input[type=file]").setInputFiles({
+    name: "qr.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(qr.split(",")[1], "base64"),
+  });
   await b.getByText("互动统计", { exact: true }).waitFor();
   await b
     .getByText(/1 语音/)
