@@ -366,13 +366,15 @@ struct Root: View {
   #endif
   @ViewBuilder private var home: some View {
     #if os(iOS)
-      Group {
-        if tab == 2 { mePage } else { stack(tab == 1).id(tab) }
-      }.safeAreaInset(edge: .bottom, spacing: 0) {
-        if s.selected == nil {
-          FloatingTabs(selection: $tab, unread: s.total, pending: pending).padding(.bottom, 6)
-        }
-      }.onChange(of: tab) { _, _ in
+      TabView(selection: $tab) {
+        stack(false).tabItem {
+          Image(systemName: "bubble.left.and.bubble.right").accessibilityLabel("消息")
+        }.badge(s.total).tag(0)
+        stack(true).tabItem { Image(systemName: "person.2").accessibilityLabel("好友") }.badge(
+          pending
+        ).tag(1)
+        mePage.tabItem { Image(systemName: "person.crop.circle").accessibilityLabel("我") }.tag(2)
+      }.sensoryFeedback(.selection, trigger: tab).onChange(of: tab) { _, _ in
         s.selected = nil
         looking = false
         search = ""
@@ -819,48 +821,6 @@ enum PicoFeedback {
   }
 }
 #if os(iOS)
-  struct FloatingTabs: View {
-    @Binding var selection: Int
-    let unread: Int, pending: Int
-    @Namespace private var guide
-    @Environment(\.accessibilityReduceMotion) var reduceMotion
-    var body: some View {
-      HStack(spacing: 3) {
-        item(0, "bubble.left.and.bubble.right", "消息", unread)
-        item(1, "person.2", "好友", pending)
-        item(2, "person.crop.circle", "我", 0)
-      }.padding(5).modifier(GlassBar()).shadow(color: .black.opacity(0.09), radius: 12, y: 5)
-    }
-    func item(_ id: Int, _ symbol: String, _ label: String, _ count: Int) -> some View {
-      Button {
-        guard selection != id else { return }
-        PicoFeedback.tap()
-        withAnimation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.14)) { selection = id }
-      } label: {
-        Image(systemName: symbol).symbolVariant(selection == id ? .fill : .none)
-          .font(.system(size: 21, weight: .medium))
-          .foregroundStyle(selection == id ? Color.teal : Color.secondary)
-          .frame(width: 74, height: 46)
-          .background {
-            if selection == id {
-              Capsule().fill(.teal.opacity(0.16)).matchedGeometryEffect(id: "tab", in: guide)
-            }
-          }
-          .overlay(alignment: .topTrailing) {
-            if count > 0 {
-              Text(count > 99 ? "99+" : String(count)).font(.caption2.bold()).foregroundStyle(
-                .white
-              ).padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18).background(
-                .red, in: Capsule()
-              ).offset(x: -5, y: 1)
-            }
-          }
-          .contentShape(Capsule())
-      }.buttonStyle(.plain).accessibilityLabel(label).accessibilityValue(
-        count > 0 ? String(count) : ""
-      ).accessibilityAddTraits(selection == id ? .isSelected : [])
-    }
-  }
   struct ProfileAvatar: View {
     let person: Person
     let size: CGFloat
