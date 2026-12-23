@@ -38,6 +38,33 @@ try {
     .locator(".bubble:not(.preview)")
     .filter({ hasText: "今天" })
     .waitFor();
+  for (const page of [a, b]) {
+    const bubble = page.locator(".stream .bubble").first();
+    await bubble.scrollIntoViewIfNeeded();
+    const box = await bubble.boundingBox();
+    const x = Math.floor(box.x + 12),
+      y = Math.floor(box.y + 12);
+    await page.mouse.click(x, y, { button: "right" });
+    const menu = page.locator(".message-menu");
+    await menu.getByText("引用").waitFor();
+    const bounds = await menu.boundingBox();
+    const { width, height } = page.viewportSize();
+    if (
+      bounds.x < 0 ||
+      bounds.y < 0 ||
+      bounds.x + bounds.width > width ||
+      bounds.y + bounds.height > height ||
+      Math.min(Math.abs(bounds.x - x), Math.abs(bounds.x + bounds.width - x)) >
+        9
+    )
+      throw Error("Menu placement " + JSON.stringify({ x, y, bounds }));
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    await bubble.getByLabel("消息操作").click();
+    await menu.waitFor();
+    await page.mouse.click(1, 1);
+    await menu.waitFor({ state: "hidden" });
+  }
   await a.locator("footer input").fill("开始");
   await b.locator(".preview").waitFor();
   await a.getByTitle("长按开启本次隐私输入").click({ delay: 580 });
@@ -74,9 +101,28 @@ try {
   await a.locator("footer input").fill("仅一次");
   await a.getByTitle("发送", { exact: true }).click();
   await b.getByText("🔥 点击查看").click();
-  await b.locator(".once").filter({hasText:"仅一次"}).waitFor();
+  await b.locator(".once").filter({ hasText: "仅一次" }).waitFor();
   await b.getByTitle("关闭").click();
   await b.locator(".bubble").filter({ hasText: "已焚毁" }).waitFor();
+  // Simulate a long history without creating many test messages.
+  const gap = await b.addStyleTag({
+    content:
+      ".stream::before{content:'';display:block;height:1600px;flex-shrink:0}",
+  });
+  await b.locator(".stream").evaluate((el) => (el.scrollTop = 90));
+  await b.locator(".jump").waitFor();
+  await a.locator("footer input").fill("阅读位置");
+  await b.locator("footer .preview").filter({ hasText: "阅读位置" }).waitFor();
+  await a.getByTitle("发送", { exact: true }).click();
+  await b.locator(".stream .bubble").filter({ hasText: "阅读位置" }).waitFor();
+  await b.waitForTimeout(250);
+  if (
+    await b.locator(".stream").evaluate((el) => Math.abs(el.scrollTop - 90) > 5)
+  )
+    throw Error("Lost reading position");
+  await b.locator(".jump").click();
+  await b.locator(".jump").waitFor({ state: "hidden" });
+  await gap.evaluate((el) => el.remove());
   await b.getByTitle("创建群聊").click();
   await b.locator("[name=title]").fill("测试");
   await b.locator("[name=friend]").check();

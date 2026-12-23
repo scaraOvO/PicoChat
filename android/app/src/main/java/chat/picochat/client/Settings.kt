@@ -154,6 +154,7 @@ fun Account(s: Session) {
             },
         )
         HistoryFiles(s)
+        ServiceStatus()
         Header("账号与安全")
         for (name in listOf("登录设备", "修改密码", "退出登录")) ListItem(
             { Text(name) },

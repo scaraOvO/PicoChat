@@ -11,3 +11,6 @@
 !public/sw.js
 !public/pico*.png
 !public/manifest.webmanifest
+
+!public/status.html
+!public/status.js

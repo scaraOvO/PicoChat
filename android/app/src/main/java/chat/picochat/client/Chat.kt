@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
@@ -27,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.style.TextOverflow
@@ -143,8 +145,16 @@ fun Conversation(s: Session, r: Json) {
     LaunchedEffect(s.pat) {
         if (s.pat == s.me.uid) feedback.performHapticFeedback(HapticFeedbackType.LongPress)
     }
-    LaunchedEffect(rows.lastOrNull()?.str("_id"), expanded, s.writing.toMap()) {
-        if (!expanded && !search && rows.isNotEmpty()) list.scrollToItem(rows.size)
+    val focus = LocalFocusManager.current
+    var following by remember(r.room) { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(list, r.room, search) {
+        if (!search)
+            snapshotFlow { list.isScrollInProgress to list.canScrollForward }
+                .collect { (moving, more) -> if (moving || !more) following = !more }
+    }
+    LaunchedEffect(rows.lastOrNull()?.str("_id"), expanded, search, s.writing.isNotEmpty()) {
+        if (following && !expanded && !search && rows.isNotEmpty()) list.scrollToItem(rows.size)
     }
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -172,7 +182,9 @@ fun Conversation(s: Session, r: Json) {
         if (!expanded) {
             if (r.str("announcement").isNotEmpty()) Header(r.str("announcement"))
             LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
+                Modifier.weight(1f).fillMaxWidth().pointerInput(focus) {
+                    detectTapGestures { focus.clearFocus() }
+                },
                 state = list,
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -182,32 +194,51 @@ fun Conversation(s: Session, r: Json) {
                         Bubble(s, r, msg, { options = msg }, { revealed = it })
                     }
                 }
-                item {
-                    if (s.writing.isNotEmpty())
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (r.group) {
-                                Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
-                                    s.writing.keys.take(3).forEach { Avatar(s.user(it), size = 24) }
-                                }
-                                Text(" 正在输入…", style = MaterialTheme.typography.labelSmall)
-                            } else if (s.live(r)) {
-                                val blink = rememberInfiniteTransition(label = "typing")
-                                val opacity by
-                                    blink.animateFloat(
-                                        .2f,
-                                        1f,
-                                        infiniteRepeatable(tween(500), RepeatMode.Reverse),
-                                        label = "cursor",
-                                    )
-                                Text(s.writing.values.first(), Modifier.weight(1f, false))
-                                Text(
-                                    "▏",
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = opacity),
-                                )
-                            }
+                item { Spacer(Modifier.height(1.dp)) }
+            }
+            if (!following && !search) {
+                FilledTonalIconButton(
+                    onClick = {
+                        scope.launch {
+                            list.scrollToItem(rows.size)
+                            following = true
                         }
+                    },
+                    modifier = Modifier.align(Alignment.End).padding(end = 12.dp),
+                ) {
+                    Icon(Icons.Rounded.ArrowDownward, "回到最新消息")
                 }
             }
+            if (!search && s.writing.isNotEmpty())
+                Row(
+                    Modifier.padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (r.group) {
+                        Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                            s.writing.keys.take(3).forEach { Avatar(s.user(it), size = 24) }
+                        }
+                        Text(" 正在输入…", style = MaterialTheme.typography.labelSmall)
+                    } else if (s.live(r)) {
+                        Avatar(s.peer(r), size = 24)
+                        Spacer(Modifier.width(6.dp))
+                        val blink = rememberInfiniteTransition(label = "typing")
+                        val opacity by
+                            blink.animateFloat(
+                                .2f,
+                                1f,
+                                infiniteRepeatable(tween(500), RepeatMode.Reverse),
+                                label = "cursor",
+                            )
+                        Text(
+                            s.writing.values.first(),
+                            Modifier.weight(1f, false),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text("▏", color = MaterialTheme.colorScheme.primary.copy(alpha = opacity))
+                    }
+                }
         }
         Surface(
             Modifier.then(if (expanded) Modifier.weight(1f) else Modifier)
@@ -415,6 +446,20 @@ private fun Session.action(
 @Composable
 private fun Bubble(s: Session, r: Json, m: Json, menu: () -> Unit, reveal: (String) -> Unit) {
     val text = m.str("text")
+    if (m.optInt("pat") != 0 && !m.optBoolean("recalled")) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Text(
+                text +
+                    m.obj("reactions").let { obj ->
+                        obj.keys().asSequence().joinToString("") { obj.str(it) }
+                    },
+                Modifier.combinedClickable(onClick = {}, onLongClick = menu).padding(6.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
     val file = m.obj("file")
     val mime = file.str("mime")
     val visual = mime.startsWith("image/") || mime.startsWith("video/")

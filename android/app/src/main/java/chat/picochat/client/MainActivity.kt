@@ -271,6 +271,7 @@ private fun Login(s: Session) {
             if (s.busy) CircularProgressIndicator(Modifier.size(20.dp))
             else Text(if (register) "注册" else "登录")
         }
+        ServiceStatus()
     }
 }
 
@@ -532,4 +533,13 @@ private fun Home(s: Session) {
         }
     }
     if (panel.isNotEmpty()) Contacts(s, panel) { panel = "" }
+}
+
+@Composable
+fun ServiceStatus() {
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    TextButton(onClick = { uri.openUri("$SERVER/status") }) {
+        Icon(Icons.Rounded.ShowChart, null)
+        Text(" 服务状态")
+    }
 }

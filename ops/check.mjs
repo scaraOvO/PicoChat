@@ -7,10 +7,20 @@ const signal = AbortSignal.timeout(15000);
 const home = await fetch(base, { signal });
 assert.equal(home.status, 200);
 assert.match(await home.text(), /PicoChat/);
-for (const path of ["/app.js", "/app.css", "/icon.png", "/health"]) {
+for (const path of [
+  "/app.js",
+  "/app.css",
+  "/icon.png",
+  "/status",
+  "/status.js",
+  "/api/status",
+  "/health",
+]) {
   const response = await fetch(base + path, { signal });
   assert.equal(response.status, 200);
   if (path === "/health") assert.equal(await response.text(), "ok");
+  else if (path === "/api/status")
+    assert.equal((await response.json()).ok, true);
   else await response.body.cancel();
 }
 const api = await fetch(base + "/api/state", {

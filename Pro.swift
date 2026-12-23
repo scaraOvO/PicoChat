@@ -505,28 +505,25 @@ struct ChatBubble: View {
     }
   }
   var body: some View {
-    #if os(iOS)
-      if let target = m.pat, m.recalled != true {
-        let sender = mine ? "我" : s.member(m.from, r)
-        let recipient = target == m.from ? "自己" : target == s.me.uid ? "我" : s.member(target, r)
-        HStack(spacing: 5) {
-          Image(systemName: "hand.tap.fill")
-          Text("\(sender) 拍了拍 \(recipient)").multilineTextAlignment(.center)
-          if let reactions = m.reactions, !reactions.isEmpty {
-            Text(reactions.values.sorted().joined())
-          }
-        }.font(.caption).foregroundStyle(.secondary)
-          .padding(.horizontal, 12).padding(.vertical, 6)
-          .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 15))
-          .contextMenu { menu }
-          .frame(maxWidth: .infinity, alignment: .center)
-          .accessibilityElement(children: .combine)
-      } else {
-        ordinaryMessage
-      }
-    #else
+    if let target = m.pat, m.recalled != true {
+      let sender = mine ? "我" : s.member(m.from, r)
+      let recipient = target == m.from ? "自己" : target == s.me.uid ? "我" : s.member(target, r)
+      HStack(spacing: 5) {
+        Image(systemName: "hand.tap.fill")
+        Text("\(sender) 拍了拍 \(recipient)").multilineTextAlignment(.center)
+        if let reactions = m.reactions, !reactions.isEmpty {
+          Text(reactions.values.sorted().joined())
+        }
+      }.font(.caption).foregroundStyle(.secondary)
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 15))
+        .contextMenu { menu }
+        .frame(maxWidth: .infinity, alignment: .center)
+        .accessibilityElement(children: .combine)
+    } else {
       ordinaryMessage
-    #endif
+    }
+
   }
   private var ordinaryMessage: some View {
     HStack(alignment: .bottom) {

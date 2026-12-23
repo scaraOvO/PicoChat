@@ -598,6 +598,11 @@ struct ChatPreferences: View {
         Text("开启后，你和对方可以在私聊中实时看到彼此的草稿。该设置会同步到其他设备。")
       }
       ProAccount()
+      Section {
+        if let url = URL(string: s.base + "/status") {
+          Link(destination: url) { Label("服务状态", systemImage: "waveform.path.ecg") }
+        }
+      }
     }.navigationTitle("设置")
   }
 }
@@ -671,6 +676,9 @@ struct Login: View {
               }
               .buttonStyle(.borderedProminent).accessibilityLabel(register ? "注册" : "登录").disabled(
                 busy)
+            }
+            if let url = URL(string: s.base + "/status") {
+              Link(destination: url) { Label("服务状态", systemImage: "waveform.path.ecg") }
             }
           }.controlSize(.large).padding(28).frame(maxWidth: 390)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28)).padding(

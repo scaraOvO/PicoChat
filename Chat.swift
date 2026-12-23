@@ -20,10 +20,10 @@ struct Chat: View {
   @State var caret = 0
   @State var draft = ""
   @State var privacy = false
+  @State private var viewportHeight: CGFloat = 0
+  @State private var atBottom = true
+  @State private var newBelow = false
   #if os(iOS)
-    @State private var viewportHeight: CGFloat = 0
-    @State private var atBottom = true
-    @State private var newBelow = false
     @State private var pasted = false
     @State private var protectionNotice = false
     private var halfPanel: Bool {
@@ -76,22 +76,7 @@ struct Chat: View {
           Label(text, systemImage: "megaphone").font(.caption).lineLimit(3).padding(6)
         }
         timeline.transition(.opacity.combined(with: .move(edge: .top)))
-        #if os(iOS)
-          if !filtering && !writers.isEmpty { typingPanel }
-        #else
-          if r.owner != nil && !writers.isEmpty {
-            HStack {
-              HStack(spacing: -7) {
-                ForEach(writers.prefix(3), id: \.self) { uid in
-                  Avatar(p: s.user(uid), size: 23).overlay(
-                    Circle().stroke(.background, lineWidth: 1))
-                }
-              }
-              Text("正在输入…").font(.caption2).foregroundStyle(.secondary)
-              Spacer()
-            }.padding(.horizontal)
-          }
-        #endif
+        if !filtering && !writers.isEmpty { typingPanel }
       }
       composer
     }.background(Color(pico: r.pref?.background).opacity(0.35))
@@ -356,156 +341,113 @@ struct Chat: View {
                   }
                 }.font(.caption)
               }
-              #if os(macOS)
-                if s.typewriter && r.pref?.typing != false && r.owner == nil,
-                  let uid = writers.first,
-                  let text = s.writing[uid]
-                {
-                  HStack(spacing: 3) {
-                    let ix = String.Index(
-                      utf16Offset: min(s.cursor[uid] ?? text.utf16.count, text.utf16.count),
-                      in: text)
-                    Text(String(text[..<ix])).contentTransition(.opacity).animation(
-                      .easeOut(duration: 0.14), value: text)
-                    Cursor()
-                    Text(String(text[ix...])).contentTransition(.opacity).animation(
-                      .easeOut(duration: 0.14), value: text)
-                    #if os(iOS)
-                      if !privacy && !draft.isEmpty {
-                        Label(draft == text ? "心有灵犀" : "默契输入", systemImage: "heart.fill").font(
-                          .caption2
-                        ).foregroundStyle(.pink).symbolEffect(.pulse)
-                      }
-                    #endif
-                  }.padding(11).modifier(MessageGlass()).frame(
-                    maxWidth: .infinity, alignment: .leading
-                  ).matchedGeometryEffect(
-                    id: "live-\(uid)-\(text)", in: morph, properties: .position
-                  )
-                  .transition(.opacity).animation(.spring(duration: 0.2), value: text)
-                }
-              #endif
             }.padding()
-              #if os(iOS)
-                .background(blankChatArea)
-              #else
-                .animation(.spring(duration: 0.26), value: s.rows.last?.id).animation(
-                  .easeInOut(duration: 0.22), value: writers)
-              #endif
+              .background(blankChatArea)
             Color.clear.frame(height: 1).id("end")
-              #if os(iOS)
-                .onGeometryChange(for: Bool.self) { geo in
-                  if #available(iOS 18, *) { return false }
-                  return geo.frame(in: .named("chatViewport")).maxY <= viewportHeight + 26
-                } action: { near in
-                  if #unavailable(iOS 18) { trackBottom(near) }
-                }
-              #endif
+              .onGeometryChange(for: Bool.self) { geo in
+                if #available(iOS 18, macOS 15, *) { return false }
+                return geo.frame(in: .named("chatViewport")).maxY <= viewportHeight + 26
+              } action: { near in
+                if #unavailable(iOS 18, macOS 15) { trackBottom(near) }
+              }
           }
         }
-        #if os(iOS)
-          .coordinateSpace(name: "chatViewport")
-          .modifier(HistoryPosition(follow: atBottom && !filtering, update: trackBottom))
-          .scrollDismissesKeyboard(.interactively)
-          .contentShape(Rectangle())
-          .onTapGesture { dismissKeyboard() }
-          .background(blankChatArea)
-          .onChange(of: s.rows.last?.id, initial: true) { old, next in
-            guard !filtering, next != nil else { return }
-            if old == nil || old == next || atBottom {
+        .coordinateSpace(name: "chatViewport")
+        .modifier(HistoryPosition(follow: atBottom && !filtering, update: trackBottom))
+        .scrollDismissesKeyboard(.interactively)
+        .contentShape(Rectangle())
+        .onTapGesture { dismissKeyboard() }
+        .background(blankChatArea)
+        .onChange(of: s.rows.last?.id, initial: true) { old, next in
+          guard !filtering, next != nil else { return }
+          if old == nil || old == next || atBottom {
+            proxy.scrollTo("end", anchor: .bottom)
+          } else if s.rows.contains(where: { $0.id == old }) {
+            newBelow = true
+          }
+        }
+        .onGeometryChange(for: CGFloat.self) {
+          $0.size.height
+        } action: { height in
+          viewportHeight = height
+          if atBottom && !filtering { proxy.scrollTo("end", anchor: .bottom) }
+        }
+        .overlay(alignment: .bottomTrailing) {
+          if !atBottom && !filtering {
+            Button {
               proxy.scrollTo("end", anchor: .bottom)
-            } else if s.rows.contains(where: { $0.id == old }) {
-              newBelow = true
-            }
-          }
-          .onGeometryChange(for: CGFloat.self) {
-            $0.size.height
-          } action: { height in
-            viewportHeight = height
-            if atBottom && !filtering { proxy.scrollTo("end", anchor: .bottom) }
-          }
-          .overlay(alignment: .bottomTrailing) {
-            if !atBottom && !filtering {
-              Button {
-                proxy.scrollTo("end", anchor: .bottom)
-                newBelow = false
-              } label: {
-                HStack(spacing: 4) {
-                  if newBelow { Text("新消息").font(.caption.weight(.medium)) }
-                  Image(systemName: "arrow.down").font(.body.bold())
-                }.padding(.horizontal, 14).frame(height: 44).modifier(GlassBar())
-              }.accessibilityLabel(newBelow ? "查看新消息" : "回到底部")
+              newBelow = false
+            } label: {
+              HStack(spacing: 4) {
+                if newBelow { Text("新消息").font(.caption.weight(.medium)) }
+                Image(systemName: "arrow.down").font(.body.bold())
+              }.padding(.horizontal, 14).frame(height: 44).modifier(GlassBar())
+            }.accessibilityLabel(newBelow ? "查看新消息" : "回到底部")
               .padding(.trailing, 14).padding(.bottom, 6)
-            }
           }
-        #else
-          .onChange(of: s.rows.last?.id, initial: true) { _, _ in
-            if !filtering { proxy.scrollTo("end", anchor: .bottom) }
-          }
-          .onChange(of: s.writing) { _, _ in
-            if !filtering { proxy.scrollTo("end", anchor: .bottom) }
-          }
-        #endif
+        }
       }
     }
   }
-  #if os(iOS)
-    private func trackBottom(_ near: Bool) {
-      guard !filtering else { return }
-      atBottom = near
-      if near { newBelow = false }
-    }
-    private func dismissKeyboard() {
+  private func trackBottom(_ near: Bool) {
+    guard !filtering else { return }
+    atBottom = near
+    if near { newBelow = false }
+  }
+  private func dismissKeyboard() {
+    #if os(iOS)
       UIApplication.shared.sendAction(
         #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    #else
+      NSApp.keyWindow?.makeFirstResponder(nil)
+    #endif
+  }
+  private var blankChatArea: some View {
+    Color.clear.contentShape(Rectangle()).onLongPressGesture {
+      if r.owner == nil { sheet = "碰一碰" }
     }
-    private var blankChatArea: some View {
-      Color.clear.contentShape(Rectangle()).onLongPressGesture {
-        if r.owner == nil { sheet = "碰一碰" }
-      }
-    }
-    @ViewBuilder private var typingPanel: some View {
-      if let id = writers.first,
-        r.owner != nil || (s.typewriter && r.shared != false && r.pref?.typing != false)
-      {
-        HStack(spacing: 8) {
-          HStack(spacing: -8) {
-            ForEach(writers.prefix(3), id: \.self) { uid in
-              Avatar(p: s.user(uid), size: 26).overlay(Circle().stroke(.background, lineWidth: 1.5))
+  }
+  @ViewBuilder private var typingPanel: some View {
+    if let id = writers.first,
+      r.owner != nil || (s.typewriter && r.shared != false && r.pref?.typing != false)
+    {
+      HStack(spacing: 8) {
+        HStack(spacing: -8) {
+          ForEach(writers.prefix(3), id: \.self) { uid in
+            Avatar(p: s.user(uid), size: 26).overlay(Circle().stroke(.background, lineWidth: 1.5))
+          }
+        }
+        if r.owner != nil {
+          Text("正在输入…").font(.caption).foregroundStyle(.secondary)
+        } else if let text = s.writing[id] {
+          VStack(alignment: .leading, spacing: 2) {
+            if text == "正在录音…" || text == "正在选图…" {
+              Text(text).font(.caption).foregroundStyle(.secondary)
+            } else {
+              HStack(spacing: 5) {
+                Text("正在输入").foregroundStyle(.secondary)
+                if !privacy && !draft.isEmpty {
+                  Label(draft == text ? "心有灵犀" : "默契输入", systemImage: "heart.fill")
+                    .foregroundStyle(.pink)
+                }
+              }.font(.caption2)
+              let offset = max(0, min(s.cursor[id] ?? text.utf16.count, text.utf16.count))
+              let ix = String.Index(utf16Offset: offset, in: text)
+              HStack(spacing: 2) {
+                Text(String(text[..<ix])).truncationMode(.head)
+                Cursor()
+                if ix != text.endIndex { Text(String(text[ix...])).truncationMode(.tail) }
+              }.font(.subheadline).lineLimit(1)
             }
           }
-          if r.owner != nil {
-            Text("正在输入…").font(.caption).foregroundStyle(.secondary)
-          } else if let text = s.writing[id] {
-            VStack(alignment: .leading, spacing: 2) {
-              if text == "正在录音…" || text == "正在选图…" {
-                Text(text).font(.caption).foregroundStyle(.secondary)
-              } else {
-                HStack(spacing: 5) {
-                  Text("正在输入").foregroundStyle(.secondary)
-                  if !privacy && !draft.isEmpty {
-                    Label(draft == text ? "心有灵犀" : "默契输入", systemImage: "heart.fill")
-                      .foregroundStyle(.pink)
-                  }
-                }.font(.caption2)
-                let offset = max(0, min(s.cursor[id] ?? text.utf16.count, text.utf16.count))
-                let ix = String.Index(utf16Offset: offset, in: text)
-                HStack(spacing: 2) {
-                  Text(String(text[..<ix])).truncationMode(.head)
-                  Cursor()
-                  if ix != text.endIndex { Text(String(text[ix...])).truncationMode(.tail) }
-                }.font(.subheadline).lineLimit(1)
-              }
-            }
-            .matchedGeometryEffect(id: "live-\(id)-\(text)", in: morph, properties: .position)
-          }
-        }.padding(.vertical, 7).padding(.horizontal, 11)
-          .modifier(MessageGlass(radius: 20))
-          .padding(.horizontal, 14).frame(maxWidth: .infinity, alignment: .leading)
-          .transition(.opacity)
-      }
+          .matchedGeometryEffect(id: "live-\(id)-\(text)", in: morph, properties: .position)
+        }
+      }.padding(.vertical, 7).padding(.horizontal, 11)
+        .modifier(MessageGlass(radius: 20))
+        .padding(.horizontal, 14).frame(maxWidth: .infinity, alignment: .leading)
+        .transition(.opacity)
     }
-  #endif
+  }
   var composer: some View {
     VStack(spacing: 6) {
       if spoiler || burn || scheduled || file != nil || quote != nil || !mentions.isEmpty {
@@ -1137,22 +1079,20 @@ private struct InvitePeople: View {
   }
 #endif
 
-#if os(iOS)
-  private struct HistoryPosition: ViewModifier {
-    let follow: Bool
-    let update: (Bool) -> Void
-    func body(content: Content) -> some View {
-      if #available(iOS 18, *) {
-        content.defaultScrollAnchor(.bottom, for: .initialOffset)
-          .defaultScrollAnchor(follow ? .bottom : nil, for: .sizeChanges)
-          .onScrollGeometryChange(for: Bool.self) { g in
-            g.contentSize.height - g.visibleRect.maxY < 28
-          } action: { _, near in
-            update(near)
-          }
-      } else {
-        content
-      }
+private struct HistoryPosition: ViewModifier {
+  let follow: Bool
+  let update: (Bool) -> Void
+  func body(content: Content) -> some View {
+    if #available(iOS 18, macOS 15, *) {
+      content.defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(follow ? .bottom : nil, for: .sizeChanges)
+        .onScrollGeometryChange(for: Bool.self) { g in
+          g.contentSize.height - g.visibleRect.maxY < 28
+        } action: { _, near in
+          update(near)
+        }
+    } else {
+      content
     }
   }
-#endif
+}

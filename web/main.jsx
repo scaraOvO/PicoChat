@@ -324,6 +324,9 @@ function Login() {
             {busy ? "请稍候…" : reg ? "注册" : "登录"}
             <ArrowRight size={19} />
           </button>
+          <a href="/status" target="_blank" rel="noreferrer">
+            服务状态
+          </a>
         </form>
       </section>
     </main>
@@ -486,6 +489,10 @@ function App() {
   const ws = useRef(),
     timers = useRef({}),
     end = useRef(),
+    follow = useRef(true),
+    [away, setAway] = state(false),
+    [anchor, setAnchor] = state(null),
+    menu = useRef(),
     seq = useRef(0);
   const [opts, options] = state({}),
     [focus, choose] = state(null),
@@ -684,6 +691,7 @@ function App() {
           const next = h.rows.at(-1);
           const preview = document.querySelector(".bubble.preview");
           if (
+            follow.current &&
             preview &&
             next?.from !== s.me.uid &&
             next?.text === preview.firstChild?.textContent
@@ -716,8 +724,26 @@ function App() {
     };
   }, [s, rid, filter.show]);
   effect(() => {
-    end.current?.scrollIntoView();
-  }, [rows.at(-1)?._id, rid, writers]);
+    if (follow.current && !filter.show) end.current?.scrollIntoView();
+  }, [rows.at(-1)?._id, rid, filter.show]);
+  React.useLayoutEffect(() => {
+    const el = menu.current;
+    if (modal !== "消息" || !el || !anchor) return;
+    const place = (x, w, max) =>
+      Math.max(
+        8,
+        Math.min(
+          max - w - 8,
+          x + w + 14 <= max || x < max / 2 ? x + 6 : x - w - 6,
+        ),
+      );
+    el.style.left = place(anchor.x, el.offsetWidth, innerWidth) + "px";
+    el.style.top = place(anchor.y, el.offsetHeight, innerHeight) + "px";
+    el.querySelector("button")?.focus({ preventScroll: true });
+    const dismiss = () => open("");
+    window.addEventListener("resize", dismiss);
+    return () => window.removeEventListener("resize", dismiss);
+  }, [modal, anchor]);
   effect(() => {
     if (rid && cursor.current) cache("room/" + rid, rows.slice(-40));
   }, [rid, rows]);
@@ -883,6 +909,8 @@ function App() {
       open("");
       return;
     }
+    follow.current = true;
+    setAway(false);
     clearTimeout(photoTimer.current);
     drag(false);
     typing("");
@@ -975,9 +1003,9 @@ function App() {
   }
   function hold(fn) {
     return {
-      onPointerDown: () => {
+      onPointerDown: (e) => {
         clearTimeout(press.current);
-        press.current = setTimeout(fn, 480);
+        if (e.button === 0) press.current = setTimeout(() => fn(e), 480);
       },
       onPointerUp: () => clearTimeout(press.current),
       onPointerCancel: () => clearTimeout(press.current),
@@ -985,11 +1013,20 @@ function App() {
       onContextMenu: (e) => {
         e.preventDefault();
         clearTimeout(press.current);
-        fn();
+        fn(e);
       },
     };
   }
-  function actionMenu(m) {
+  function actionMenu(m, e) {
+    if (m.recalled) return;
+    const rect = (
+      e.currentTarget || document.getElementById(m._id)
+    ).getBoundingClientRect();
+    setAnchor(
+      e.clientX || e.clientY
+        ? { x: e.clientX, y: e.clientY }
+        : { x: rect.left, y: rect.bottom },
+    );
     choose(m);
     open("消息");
   }
@@ -1338,7 +1375,15 @@ function App() {
             )}
             <div
               className="stream"
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                follow.current =
+                  el.scrollHeight - el.scrollTop - el.clientHeight < 35;
+                setAway(!follow.current);
+              }}
               onPointerDown={(e) => {
+                if (e.target === e.currentTarget)
+                  document.activeElement?.blur();
                 if (e.target === e.currentTarget && !r.title)
                   blank.current = setTimeout(() => open("碰一碰"), 480);
               }}
@@ -1366,7 +1411,9 @@ function App() {
                     className={
                       "bubble " +
                       layout(m) +
+                      (m.pat && !m.recalled ? " pat-notice " : "") +
                       (i &&
+                      !list[i - 1].pat &&
                       list[i - 1].from === m.from &&
                       m.time - list[i - 1].time < 120000
                         ? "joined "
@@ -1376,7 +1423,7 @@ function App() {
                         ? " mentioned"
                         : "")
                     }
-                    {...hold(() => actionMenu(m))}
+                    {...hold((e) => actionMenu(m, e))}
                     {...swipe(m, () => options({ ...opts, reply: m._id }))}
                     onDoubleClick={() =>
                       !m.recalled && !m.burn && msg("react", m, { emoji: "👍" })
@@ -1385,6 +1432,7 @@ function App() {
                     {r.title &&
                       !(
                         i &&
+                        !list[i - 1].pat &&
                         list[i - 1].from === m.from &&
                         m.time - list[i - 1].time < 120000
                       ) && (
@@ -1497,13 +1545,15 @@ function App() {
                       {m.star ? "★ " : ""}
                       {time(m.time)} {receipt(m)}
                     </time>
-                    <button
-                      className="dots"
-                      aria-label="消息操作"
-                      onClick={() => actionMenu(m)}
-                    >
-                      ···
-                    </button>
+                    {!m.recalled && (
+                      <button
+                        className="dots"
+                        aria-label="消息操作"
+                        onClick={(e) => actionMenu(m, e)}
+                      >
+                        ···
+                      </button>
+                    )}
                     {m.reactions && (
                       <div>{Object.values(m.reactions).join(" ")}</div>
                     )}
@@ -1531,22 +1581,36 @@ function App() {
                     </small>
                   </div>
                 ))}
-              {!r.title &&
-                active.map((v) => (
-                  <div key={v.uid} className="bubble preview">
-                    <LiveText v={v} />
-                    {text.trim() && !secret && !v.committed && (
-                      <small className="together">
-                        {text.trim() === v.text.trim()
-                          ? "♥ 心有灵犀"
-                          : "♡ 默契输入"}
-                      </small>
-                    )}
-                  </div>
-                ))}
               <div ref={end} />
             </div>
             <footer>
+              {away && !filter.show && (
+                <button
+                  className="jump"
+                  aria-label="回到最新消息"
+                  onClick={() => end.current?.scrollIntoView()}
+                >
+                  ↓
+                </button>
+              )}
+              {!filter.show &&
+                !r.title &&
+                active.map((v) => (
+                  <div key={v.uid} className="live-dock">
+                    {avatar(user(v.uid))}
+                    <div className="bubble preview">
+                      <LiveText v={v} />
+                      {text.trim() && !secret && !v.committed && (
+                        <small className="together">
+                          {text.trim() === v.text.trim()
+                            ? "♥ 心有灵犀"
+                            : "♡ 默契输入"}
+                        </small>
+                      )}
+                    </div>
+                  </div>
+                ))}
+
               {r.title && active.length > 0 && (
                 <small className="typing">
                   {active.slice(0, 3).map((v) => (
@@ -1637,18 +1701,28 @@ function App() {
       {modal && (
         <div
           className={
-            "veil " +
+            (modal === "消息" ? "veil menu-layer " : "veil ") +
             (modal === "个人主页" && home?.uid !== me.uid ? "drawer" : "")
           }
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) open("");
           }}
         >
-          <div className="modal">
-            <header>
-              <h2>{modal}</h2>
-              {btn(X, "关闭", () => open(""))}
-            </header>
+          <div
+            className={modal === "消息" ? "modal message-menu" : "modal"}
+            ref={menu}
+            role={modal === "消息" ? "group" : undefined}
+            aria-label={modal === "消息" ? "消息操作菜单" : undefined}
+            onContextMenu={(e) => {
+              if (modal === "消息") e.preventDefault();
+            }}
+          >
+            {modal !== "消息" && (
+              <header>
+                <h2>{modal}</h2>
+                {btn(X, "关闭", () => open(""))}
+              </header>
+            )}
             {modal === "发送附件" && (
               <Files
                 files={files}
@@ -1724,6 +1798,7 @@ function App() {
                         )}
                       {["👍", "❤️", "😂", "🎉", "😮", "😢"].map((emoji) => (
                         <button
+                          className="reaction"
                           key={emoji}
                           onClick={() => msg("react", focus, { emoji })}
                         >
@@ -2263,6 +2338,9 @@ function App() {
                   <button onClick={() => more("devices", "登录设备")}>
                     登录设备
                   </button>
+                  <a href="/status" target="_blank" rel="noreferrer">
+                    服务状态
+                  </a>
                   <button onClick={() => open("修改密码")}>修改密码</button>
                   <button onClick={() => more("favorites", "收藏")}>
                     收藏

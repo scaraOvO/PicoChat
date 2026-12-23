@@ -123,6 +123,44 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.static("public"));
+app.get("/status", (req, res) =>
+  res.sendFile("status.html", { root: "public" }),
+);
+let snapshot,
+  expires = 0;
+async function probe(check) {
+  const start = performance.now();
+  try {
+    await check();
+    return { ok: true, ms: Math.round(performance.now() - start) };
+  } catch {
+    return { ok: false };
+  }
+}
+async function checkServices() {
+  const [database, storage] = await Promise.all([
+    probe(() => db.command({ ping: 1 }, { timeoutMS: 3000 })),
+    probe(() =>
+      store.send(new HeadBucketCommand({ Bucket }), {
+        abortSignal: AbortSignal.timeout(3000),
+      }),
+    ),
+  ]);
+  return {
+    ok: database.ok && storage.ok,
+    checkedAt: Date.now(),
+    database,
+    storage,
+  };
+}
+app.get("/api/status", async (req, res) => {
+  if (Date.now() >= expires) {
+    expires = Date.now() + 10000;
+    snapshot = checkServices();
+  }
+  const result = await snapshot;
+  res.status(result.ok ? 200 : 503).json(result);
+});
 app.get("/health", async (req, res) => {
   await db.command({ ping: 1 });
   await store.send(new HeadBucketCommand({ Bucket }));

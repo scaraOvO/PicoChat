@@ -1,6 +1,51 @@
-const { app, BrowserWindow, Menu, dialog, shell } = require("electron");
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  dialog,
+  shell,
+  Tray,
+  nativeImage,
+} = require("electron");
 const fs = require("node:fs"),
   path = require("node:path");
+let tray,
+  quitting = false;
+function attachTray(win, icon, url) {
+  const restore = () => {
+    if (win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  };
+  app.on("second-instance", restore);
+  tray = new Tray(icon.resize({ width: 32, height: 32 }));
+  tray.setToolTip("PicoChat");
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "打开 PicoChat", click: restore },
+      {
+        label: "服务状态",
+        click: () =>
+          shell.openExternal(new URL("/status", url).href).catch(() => {}),
+      },
+      { type: "separator" },
+      { label: "退出", click: () => app.quit() },
+    ]),
+  );
+  tray.on("click", restore);
+  win.on("close", (event) => {
+    if (quitting || !tray || tray.isDestroyed()) return;
+    event.preventDefault();
+    win.hide();
+  });
+  win.webContents.on("page-title-updated", (_, title) => {
+    const unread = title.match(/^\((\d+)\) PicoChat$/);
+    tray?.setToolTip(
+      unread ? "PicoChat · " + unread[1] + " 条未读" : "PicoChat",
+    );
+  });
+}
 async function start() {
   const config = path.join(path.dirname(process.execPath), "server.txt");
   try {
@@ -19,7 +64,9 @@ async function start() {
       throw Error("请使用 HTTPS");
     url.searchParams.set("windows", "1");
     Menu.setApplicationMenu(null);
+    const icon = nativeImage.createFromPath(path.join(__dirname, "icon.png"));
     const win = new BrowserWindow({
+      icon,
       width: 1190,
       height: 815,
       minWidth: 760,
@@ -52,6 +99,7 @@ async function start() {
     win.webContents.session.setPermissionRequestHandler((wc, p, cb) =>
       cb(p === "notifications" && new URL(wc.getURL()).origin === url.origin),
     );
+    if (!icon.isEmpty()) attachTray(win, icon, url);
     await win.loadURL(url.href);
   } catch (e) {
     dialog.showErrorBox(
@@ -61,5 +109,13 @@ async function start() {
     app.quit();
   }
 }
-app.whenReady().then(start);
+if (!app.requestSingleInstanceLock()) app.quit();
+else app.whenReady().then(start);
+app.on("before-quit", () => {
+  quitting = true;
+});
+app.on("will-quit", () => {
+  tray?.destroy();
+  tray = null;
+});
 app.on("window-all-closed", () => app.quit());

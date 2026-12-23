@@ -143,6 +143,8 @@ iPhone 底部依次为消息、好友、我。右上角加号可搜索、添加�
 
 ## 通知与可选 APNs 配置
 
+Windows 点击关闭按钮后常驻系统托盘。单击托盘图标或再次启动程序可恢复窗口，悬停查看未读数，右键可查看服务状态或退出。
+
 Web 和 Windows 在客户端保持运行且授权通知后通过 WebSocket 接收通知。Mac 客户端运行时使用系统通知。iOS 默认构建支持个人团队签名，使用本地通知，不申请 APNs 权限。仅在需要离线推送且开发团队支持 Push Notifications 时执行以下步骤。
 
 1. 在 Apple Developer 中为自己的 App ID 启用 Push Notifications，配置签名及描述文件。在 Xcode 中确认应用的 Bundle ID、Team 和推送环境。在本机的 `LocalSigning.xcconfig` 末尾单独添加一行 `#include "Push.xcconfig"`，启用真机推送权限和注册代码。开发环境为默认值，分发时在该行之后设置 `PICO_PUSH_ENV = production`。移除 include 即可恢复个人团队签名。
@@ -192,3 +194,9 @@ docker compose -p picoqa down
 ```
 
 测试使用独立卷并创建临时账号。服务端测试覆盖好友审批、私聊输入、群输入隔离、角色越权、禁言、移出、退出、解散、头像、隐身、聊天恢复及封号。浏览器测试模拟网页和 Windows 样式的两个会话。Swift 测试用实际 Session 客户端连接服务。
+
+### 服务状态
+
+打开 [服务状态](https://pico.xym.one/status) 或自建站点的 `/status`，查看接口、实时连接、数据库和文件存储的可用性。前两项计时来自浏览器（实时连接只检查 WebSocket 握手），后两项来自服务端。页面在前台每 30 秒刷新。
+
+公开接口 `GET /api/status` 共享 10 秒的依赖检查结果。数据库与文件存储均正常时返回 HTTP 200，任一异常时返回 503。JSON 含 `ok`、`checkedAt`（毫秒时间戳）、`database` 和 `storage`，各依赖返回 `ok` 和成功时的耗时 `ms`。容器继续使用 `/health`。

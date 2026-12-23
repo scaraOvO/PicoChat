@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>服务状态 · PicoChat</title>
+    <link rel="icon" href="/icon.png" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --card: white;
+        --ink: #152e32;
+        --green: #008572;
+        background: #f1f7f6;
+        color: var(--ink);
+        font: 15px system-ui;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          background: #10191c;
+          --card: #19272b;
+          --ink: #e3eeee;
+          --green: #62d8bc;
+        }
+      }
+      main {
+        max-width: 510px;
+        margin: 10vh auto;
+        padding: 14px;
+      }
+      a,
+      header,
+      li,
+      footer {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      header,
+      footer {
+        justify-content: space-between;
+      }
+      a {
+        color: inherit;
+        text-decoration: none;
+        font-weight: 650;
+        font-size: 19px;
+      }
+      img {
+        border-radius: 30%;
+      }
+      ul {
+        background: var(--card);
+        padding: 2px 20px;
+        border-radius: 21px;
+        box-shadow: 0 6px 22px #1232;
+      }
+      li {
+        padding: 20px 0;
+      }
+      li + li {
+        border-top: 1px solid #879b9b35;
+      }
+      span,
+      footer {
+        font-size: 13px;
+        opacity: 0.75;
+      }
+      span {
+        margin-left: auto;
+      }
+      b {
+        font-weight: 500;
+      }
+      .ok {
+        color: var(--green);
+      }
+      .bad {
+        color: #e47845;
+      }
+      button {
+        color: var(--green);
+        background: var(--card);
+        padding: 9px 15px;
+        border: 0;
+        border-radius: 22px;
+        cursor: pointer;
+      }
+      h1 {
+        font-size: 26px;
+        margin: 44px 0 20px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <a href="/"><img width="35" src="/icon.png" alt="" />PicoChat</a
+        ><button>刷新</button>
+      </header>
+      <h1 aria-live="polite">正在检查服务…</h1>
+      <ul>
+        <li id="api">服务接口<span></span><b>…</b></li>
+        <li id="live">实时连接<span></span><b>…</b></li>
+        <li id="database">数据库<span></span><b>…</b></li>
+        <li id="storage">文件存储<span></span><b>…</b></li>
+      </ul>
+      <footer><time></time>每 30 秒刷新</footer>
+    </main>
+    <script src="/status.js"></script>
+  </body>
+</html>
