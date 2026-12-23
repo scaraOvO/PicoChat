@@ -21,6 +21,9 @@ struct Chat: View {
   @State var draft = ""
   @State var privacy = false
   #if os(iOS)
+    @State private var viewportHeight: CGFloat = 0
+    @State private var atBottom = true
+    @State private var newBelow = false
     @State private var pasted = false
     @State private var protectionNotice = false
     private var halfPanel: Bool {
@@ -73,17 +76,22 @@ struct Chat: View {
           Label(text, systemImage: "megaphone").font(.caption).lineLimit(3).padding(6)
         }
         timeline.transition(.opacity.combined(with: .move(edge: .top)))
-        if r.owner != nil && !writers.isEmpty {
-          HStack {
-            HStack(spacing: -7) {
-              ForEach(writers.prefix(3), id: \.self) { uid in
-                Avatar(p: s.user(uid), size: 23).overlay(Circle().stroke(.background, lineWidth: 1))
+        #if os(iOS)
+          if !filtering && !writers.isEmpty { typingPanel }
+        #else
+          if r.owner != nil && !writers.isEmpty {
+            HStack {
+              HStack(spacing: -7) {
+                ForEach(writers.prefix(3), id: \.self) { uid in
+                  Avatar(p: s.user(uid), size: 23).overlay(
+                    Circle().stroke(.background, lineWidth: 1))
+                }
               }
-            }
-            Text("正在输入…").font(.caption2).foregroundStyle(.secondary)
-            Spacer()
-          }.padding(.horizontal)
-        }
+              Text("正在输入…").font(.caption2).foregroundStyle(.secondary)
+              Spacer()
+            }.padding(.horizontal)
+          }
+        #endif
       }
       composer
     }.background(Color(pico: r.pref?.background).opacity(0.35))
@@ -267,127 +275,237 @@ struct Chat: View {
           }
         }
         ScrollView {
-          LazyVStack(spacing: 10) {
-            if s.hasMore {
-              Button("更早消息") {
-                let anchor = s.rows.first?.id
-                s.run {
-                  try await s.older()
-                  if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+          VStack(spacing: 0) {
+            LazyVStack(spacing: 10) {
+              if s.hasMore {
+                Button("更早消息") {
+                  let anchor = s.rows.first?.id
+                  s.run {
+                    try await s.older()
+                    if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+                  }
                 }
               }
-            }
-            let list = filtered
-            ForEach(Array(list.enumerated()), id: \.element.id) { i, m in
-              let joined =
-                i > 0 && list[i - 1].from == m.from
-                && (m.time ?? 0) - (list[i - 1].time ?? 0) < 120000
-              #if os(iOS)
-                if let stamp = m.time {
-                  let day = Date(timeIntervalSince1970: stamp / 1000)
-                  if i == 0
-                    || !Calendar.current.isDate(
-                      day, inSameDayAs: Date(timeIntervalSince1970: (list[i - 1].time ?? 0) / 1000))
-                  {
-                    Text(
-                      Calendar.current.isDateInToday(day)
-                        ? "今天"
-                        : Calendar.current.isDateInYesterday(day)
-                          ? "昨天" : day.formatted(date: .abbreviated, time: .omitted)
-                    )
-                    .font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(
-                      .horizontal, 12
-                    ).padding(.vertical, 5).background(.thinMaterial, in: Capsule()).padding(
-                      .vertical, 4)
-                  }
-                }
-              #endif
-              ChatBubble(
-                m: m, r: r, joined: joined, quote: { quote = $0 },
-                forward: {
-                  forwarded = $0
-                  sheet = "转发"
-                },
-                open: {
-                  revealed = $0
-                  sheet = "阅后即焚"
-                }, pat: { sendBody(["pat": $0]) },
-                secretChat: {
-                  s.typing("", in: r)
-                  sheet = "密聊"
-                }
-              )
-              .padding(.top, joined ? -7 : 0)
-              #if os(iOS)
-                .modifier(ReplySwipe(enabled: m.burn != true && m.recalled != true) { quote = m })
-              #endif
-              .matchedGeometryEffect(
-                id: (m.id == s.rows.last?.id && m.from != s.me.uid && r.owner == nil
-                  && writers.isEmpty) ? "live-\(m.from)-\(m.text)" : m.id, in: morph,
-                properties: .position
-              )
-              .id(m.id).transition(
-                .asymmetric(
-                  insertion: .opacity.combined(with: .offset(y: 18)).combined(
-                    with: .scale(scale: 0.94, anchor: .bottomTrailing)),
-                  removal: .opacity))
-            }
-            ForEach(pending) { x in
-              HStack {
-                Spacer()
-                Text(x.body["text"] as? String ?? "")
-                if x.failed {
-                  Button("失败 · 重试") {
-                    pending.removeAll { $0.id == x.id }
-                    sendBody(x.body)
-                  }
-                } else {
-                  ProgressView().controlSize(.small)
-                }
-              }.font(.caption)
-            }
-            if s.typewriter && r.pref?.typing != false && r.owner == nil, let uid = writers.first,
-              let text = s.writing[uid]
-            {
-              HStack(spacing: 3) {
-                let ix = String.Index(
-                  utf16Offset: min(s.cursor[uid] ?? text.utf16.count, text.utf16.count), in: text)
-                Text(String(text[..<ix])).contentTransition(.opacity).animation(
-                  .easeOut(duration: 0.14), value: text)
-                Cursor()
-                Text(String(text[ix...])).contentTransition(.opacity).animation(
-                  .easeOut(duration: 0.14), value: text)
+              let list = filtered
+              ForEach(Array(list.enumerated()), id: \.element.id) { i, m in
+                let joined =
+                  i > 0 && m.pat == nil && list[i - 1].pat == nil && list[i - 1].from == m.from
+                  && (m.time ?? 0) - (list[i - 1].time ?? 0) < 120000
                 #if os(iOS)
-                  if !privacy && !draft.isEmpty {
-                    Label(draft == text ? "心有灵犀" : "默契输入", systemImage: "heart.fill").font(
-                      .caption2
-                    ).foregroundStyle(.pink).symbolEffect(.pulse)
+                  if let stamp = m.time {
+                    let day = Date(timeIntervalSince1970: stamp / 1000)
+                    if i == 0
+                      || !Calendar.current.isDate(
+                        day,
+                        inSameDayAs: Date(timeIntervalSince1970: (list[i - 1].time ?? 0) / 1000))
+                    {
+                      Text(
+                        Calendar.current.isDateInToday(day)
+                          ? "今天"
+                          : Calendar.current.isDateInYesterday(day)
+                            ? "昨天" : day.formatted(date: .abbreviated, time: .omitted)
+                      )
+                      .font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(
+                        .horizontal, 12
+                      ).padding(.vertical, 5).background(.thinMaterial, in: Capsule()).padding(
+                        .vertical, 4)
+                    }
                   }
                 #endif
-              }.padding(11).modifier(MessageGlass()).frame(
-                maxWidth: .infinity, alignment: .leading
-              ).matchedGeometryEffect(id: "live-\(uid)-\(text)", in: morph, properties: .position)
-                .transition(.opacity).animation(.spring(duration: 0.2), value: text)
-            }
+                ChatBubble(
+                  m: m, r: r, joined: joined, quote: { quote = $0 },
+                  forward: {
+                    forwarded = $0
+                    sheet = "转发"
+                  },
+                  open: {
+                    revealed = $0
+                    sheet = "阅后即焚"
+                  }, pat: { sendBody(["pat": $0]) },
+                  secretChat: {
+                    s.typing("", in: r)
+                    sheet = "密聊"
+                  }
+                )
+                .padding(.top, joined ? -7 : 0)
+                #if os(iOS)
+                  .modifier(ReplySwipe(enabled: m.burn != true && m.recalled != true) { quote = m })
+                #endif
+                .matchedGeometryEffect(
+                  id: (m.id == s.rows.last?.id && m.from != s.me.uid && r.owner == nil
+                    && writers.isEmpty) ? "live-\(m.from)-\(m.text)" : m.id, in: morph,
+                  properties: .position
+                )
+                .id(m.id).transition(
+                  .asymmetric(
+                    insertion: .opacity.combined(with: .offset(y: 18)).combined(
+                      with: .scale(scale: 0.94, anchor: .bottomTrailing)),
+                    removal: .opacity))
+              }
+              ForEach(pending) { x in
+                HStack {
+                  Spacer()
+                  Text(x.body["text"] as? String ?? "")
+                  if x.failed {
+                    Button("失败 · 重试") {
+                      pending.removeAll { $0.id == x.id }
+                      sendBody(x.body)
+                    }
+                  } else {
+                    ProgressView().controlSize(.small)
+                  }
+                }.font(.caption)
+              }
+              #if os(macOS)
+                if s.typewriter && r.pref?.typing != false && r.owner == nil,
+                  let uid = writers.first,
+                  let text = s.writing[uid]
+                {
+                  HStack(spacing: 3) {
+                    let ix = String.Index(
+                      utf16Offset: min(s.cursor[uid] ?? text.utf16.count, text.utf16.count),
+                      in: text)
+                    Text(String(text[..<ix])).contentTransition(.opacity).animation(
+                      .easeOut(duration: 0.14), value: text)
+                    Cursor()
+                    Text(String(text[ix...])).contentTransition(.opacity).animation(
+                      .easeOut(duration: 0.14), value: text)
+                    #if os(iOS)
+                      if !privacy && !draft.isEmpty {
+                        Label(draft == text ? "心有灵犀" : "默契输入", systemImage: "heart.fill").font(
+                          .caption2
+                        ).foregroundStyle(.pink).symbolEffect(.pulse)
+                      }
+                    #endif
+                  }.padding(11).modifier(MessageGlass()).frame(
+                    maxWidth: .infinity, alignment: .leading
+                  ).matchedGeometryEffect(
+                    id: "live-\(uid)-\(text)", in: morph, properties: .position
+                  )
+                  .transition(.opacity).animation(.spring(duration: 0.2), value: text)
+                }
+              #endif
+            }.padding()
+              #if os(iOS)
+                .background(blankChatArea)
+              #else
+                .animation(.spring(duration: 0.26), value: s.rows.last?.id).animation(
+                  .easeInOut(duration: 0.22), value: writers)
+              #endif
             Color.clear.frame(height: 1).id("end")
-          }.padding().animation(.spring(duration: 0.26), value: s.rows.last?.id).animation(
-            .easeInOut(duration: 0.22), value: writers)
+              #if os(iOS)
+                .onGeometryChange(for: Bool.self) { geo in
+                  if #available(iOS 18, *) { return false }
+                  return geo.frame(in: .named("chatViewport")).maxY <= viewportHeight + 26
+                } action: { near in
+                  if #unavailable(iOS 18) { trackBottom(near) }
+                }
+              #endif
+          }
         }
         #if os(iOS)
+          .coordinateSpace(name: "chatViewport")
+          .modifier(HistoryPosition(follow: atBottom && !filtering, update: trackBottom))
           .scrollDismissesKeyboard(.interactively)
-          .background(
-            Color.clear.contentShape(Rectangle()).onLongPressGesture {
-              if r.owner == nil { sheet = "碰一碰" }
-            })
+          .contentShape(Rectangle())
+          .onTapGesture { dismissKeyboard() }
+          .background(blankChatArea)
+          .onChange(of: s.rows.last?.id, initial: true) { old, next in
+            guard !filtering, next != nil else { return }
+            if old == nil || old == next || atBottom {
+              proxy.scrollTo("end", anchor: .bottom)
+            } else if s.rows.contains(where: { $0.id == old }) {
+              newBelow = true
+            }
+          }
+          .onGeometryChange(for: CGFloat.self) {
+            $0.size.height
+          } action: { height in
+            viewportHeight = height
+            if atBottom && !filtering { proxy.scrollTo("end", anchor: .bottom) }
+          }
+          .overlay(alignment: .bottomTrailing) {
+            if !atBottom && !filtering {
+              Button {
+                proxy.scrollTo("end", anchor: .bottom)
+                newBelow = false
+              } label: {
+                HStack(spacing: 4) {
+                  if newBelow { Text("新消息").font(.caption.weight(.medium)) }
+                  Image(systemName: "arrow.down").font(.body.bold())
+                }.padding(.horizontal, 14).frame(height: 44).modifier(GlassBar())
+              }.accessibilityLabel(newBelow ? "查看新消息" : "回到底部")
+              .padding(.trailing, 14).padding(.bottom, 6)
+            }
+          }
+        #else
+          .onChange(of: s.rows.last?.id, initial: true) { _, _ in
+            if !filtering { proxy.scrollTo("end", anchor: .bottom) }
+          }
+          .onChange(of: s.writing) { _, _ in
+            if !filtering { proxy.scrollTo("end", anchor: .bottom) }
+          }
         #endif
-        .onChange(of: s.rows.last?.id, initial: true) { _, _ in
-          if !filtering { proxy.scrollTo("end", anchor: .bottom) }
-        }
-        .onChange(of: s.writing) { _, _ in if !filtering { proxy.scrollTo("end", anchor: .bottom) }
-        }
       }
     }
   }
+  #if os(iOS)
+    private func trackBottom(_ near: Bool) {
+      guard !filtering else { return }
+      atBottom = near
+      if near { newBelow = false }
+    }
+    private func dismissKeyboard() {
+      UIApplication.shared.sendAction(
+        #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+    private var blankChatArea: some View {
+      Color.clear.contentShape(Rectangle()).onLongPressGesture {
+        if r.owner == nil { sheet = "碰一碰" }
+      }
+    }
+    @ViewBuilder private var typingPanel: some View {
+      if let id = writers.first,
+        r.owner != nil || (s.typewriter && r.shared != false && r.pref?.typing != false)
+      {
+        HStack(spacing: 8) {
+          HStack(spacing: -8) {
+            ForEach(writers.prefix(3), id: \.self) { uid in
+              Avatar(p: s.user(uid), size: 26).overlay(Circle().stroke(.background, lineWidth: 1.5))
+            }
+          }
+          if r.owner != nil {
+            Text("正在输入…").font(.caption).foregroundStyle(.secondary)
+          } else if let text = s.writing[id] {
+            VStack(alignment: .leading, spacing: 2) {
+              if text == "正在录音…" || text == "正在选图…" {
+                Text(text).font(.caption).foregroundStyle(.secondary)
+              } else {
+                HStack(spacing: 5) {
+                  Text("正在输入").foregroundStyle(.secondary)
+                  if !privacy && !draft.isEmpty {
+                    Label(draft == text ? "心有灵犀" : "默契输入", systemImage: "heart.fill")
+                      .foregroundStyle(.pink)
+                  }
+                }.font(.caption2)
+                let offset = max(0, min(s.cursor[id] ?? text.utf16.count, text.utf16.count))
+                let ix = String.Index(utf16Offset: offset, in: text)
+                HStack(spacing: 2) {
+                  Text(String(text[..<ix])).truncationMode(.head)
+                  Cursor()
+                  if ix != text.endIndex { Text(String(text[ix...])).truncationMode(.tail) }
+                }.font(.subheadline).lineLimit(1)
+              }
+            }
+            .matchedGeometryEffect(id: "live-\(id)-\(text)", in: morph, properties: .position)
+          }
+        }.padding(.vertical, 7).padding(.horizontal, 11)
+          .modifier(MessageGlass(radius: 20))
+          .padding(.horizontal, 14).frame(maxWidth: .infinity, alignment: .leading)
+          .transition(.opacity)
+      }
+    }
+  #endif
   var composer: some View {
     VStack(spacing: 6) {
       if spoiler || burn || scheduled || file != nil || quote != nil || !mentions.isEmpty {
@@ -1014,6 +1132,26 @@ private struct InvitePeople: View {
       .onChange(of: s.me.stickers?.last?.key) {
         mode = 0
         query = ""
+      }
+    }
+  }
+#endif
+
+#if os(iOS)
+  private struct HistoryPosition: ViewModifier {
+    let follow: Bool
+    let update: (Bool) -> Void
+    func body(content: Content) -> some View {
+      if #available(iOS 18, *) {
+        content.defaultScrollAnchor(.bottom, for: .initialOffset)
+          .defaultScrollAnchor(follow ? .bottom : nil, for: .sizeChanges)
+          .onScrollGeometryChange(for: Bool.self) { g in
+            g.contentSize.height - g.visibleRect.maxY < 28
+          } action: { _, near in
+            update(near)
+          }
+      } else {
+        content
       }
     }
   }
