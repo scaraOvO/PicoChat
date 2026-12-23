@@ -12,6 +12,7 @@
 		A0000000000000000000000C /* Chat.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000008 /* Chat.swift */; };
 		F0000000000000000000000C /* Social.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000008 /* Social.swift */; };
 		B00000000000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000002 /* Assets.xcassets */; };
+D10000000000000000000001 = {isa = PBXBuildFile; fileRef = D10000000000000000000002; };
 D00000000000000000000001 = {isa = PBXBuildFile; fileRef = D00000000000000000000002; };
 /* End PBXBuildFile section */
 
@@ -23,6 +24,7 @@ D00000000000000000000001 = {isa = PBXBuildFile; fileRef = D000000000000000000000
 		A00000000000000000000009 /* PicoChat.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = PicoChat.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B00000000000000000000002 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C00000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
+D10000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PickedMedia.swift; sourceTree = "<group>"; };
 D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pro.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -40,6 +42,7 @@ D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourceco
 		A00000000000000000000003 = {
 			isa = PBXGroup;
 			children = (
+ D10000000000000000000002,
  D00000000000000000000002,
 				C00000000000000000000001,
 				B00000000000000000000002 /* Assets.xcassets */,
@@ -120,6 +123,7 @@ D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourceco
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+ D10000000000000000000001,
  D00000000000000000000001,
 				A0000000000000000000000A /* App.swift in Sources */,
 				A0000000000000000000000B /* Session.swift in Sources */,
@@ -154,16 +158,17 @@ D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourceco
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接本地 PicoChat 服务";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "验证身份后打开聊天";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "点按当前位置时，用于地图选点或查询当地天气";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "选择要发送的图片、视频、表情、头像或好友码";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "录制聊天语音，确认后发送";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = chat.picochat.client;
-				MARKETING_VERSION = 0.3;
-				CURRENT_PROJECT_VERSION = 3;
-				"MARKETING_VERSION[sdk=iphone*]" = 0.5.1;
-				"CURRENT_PROJECT_VERSION[sdk=iphone*]" = 6;
+				MARKETING_VERSION = 0.6;
+				CURRENT_PROJECT_VERSION = 7;
+				"MARKETING_VERSION[sdk=iphone*]" = 0.6;
+				"CURRENT_PROJECT_VERSION[sdk=iphone*]" = 7;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
@@ -183,16 +188,17 @@ D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourceco
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接本地 PicoChat 服务";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "验证身份后打开聊天";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "点按当前位置时，用于地图选点或查询当地天气";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "选择要发送的图片、视频、表情、头像或好友码";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "录制聊天语音，确认后发送";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = chat.picochat.client;
-				MARKETING_VERSION = 0.3;
-				CURRENT_PROJECT_VERSION = 3;
-				"MARKETING_VERSION[sdk=iphone*]" = 0.5.1;
-				"CURRENT_PROJECT_VERSION[sdk=iphone*]" = 6;
+				MARKETING_VERSION = 0.6;
+				CURRENT_PROJECT_VERSION = 7;
+				"MARKETING_VERSION[sdk=iphone*]" = 0.6;
+				"CURRENT_PROJECT_VERSION[sdk=iphone*]" = 7;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";

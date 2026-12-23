@@ -804,18 +804,8 @@ struct Profile: View {
         Button("保存") {
           s.run {
             var body: [String: Any] = ["nick": nick, "bio": bio, "invisible": invisible]
-            if let data = try await pic?.loadTransferable(type: Data.self) {
-              #if os(iOS)
-                guard let image = UIImage(data: data),
-                  let jpg = image.jpegData(compressionQuality: 0.55)
-                else { throw Failure(errorDescription: "图片无效") }
-              #else
-                guard let bitmap = NSBitmapImageRep(data: data),
-                  let jpg = bitmap.representation(
-                    using: .jpeg, properties: [.compressionFactor: 0.55])
-                else { throw Failure(errorDescription: "图片无效") }
-              #endif
-              body["avatar"] = jpg.base64EncodedString()
+            if let pic {
+              body["avatar"] = try await pic.avatarJPEG().base64EncodedString()
             }
             try await s.modify("profile", body)
             dismiss()

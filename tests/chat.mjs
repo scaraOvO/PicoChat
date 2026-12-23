@@ -21,6 +21,10 @@ async function open(n) {
 try {
   const a = await open(0),
     b = await open(1);
+  await a.getByTitle("个人设置").click();
+  await a.locator("input[name=avatar]").setInputFiles("public/icon.png");
+  await a.getByLabel("保存资料").click();
+  await a.locator("nav .avatar img").waitFor();
   await a.getByTitle("添加好友").click();
   await a.locator("[name=q]").fill(name + "1");
   await a.locator("[aria-label=搜索]").click();
@@ -39,6 +43,12 @@ try {
     .filter({ hasText: "今天" })
     .waitFor();
   for (const page of [a, b]) {
+    const face = page.locator(".stream .sender-photo img").first();
+    await face.waitFor();
+    await page.waitForFunction(
+      (el) => el.naturalWidth > 0,
+      await face.elementHandle(),
+    );
     const bubble = page.locator(".stream .bubble").first();
     await bubble.scrollIntoViewIfNeeded();
     const box = await bubble.boundingBox();
@@ -129,9 +139,45 @@ try {
   await b.locator(".modal .primary").click();
   await a.locator("aside .row").filter({ hasText: "测试" }).click();
   await b.locator(".chat header").filter({ hasText: "测试" }).waitFor();
+  await a.locator("footer input").fill("群头像测试");
+  await a.getByTitle("发送", { exact: true }).click();
+  await b.locator(".stream .sender-photo img").waitFor();
+  await b.locator(".sender-photo").first().click();
+  await b.locator(".home .avatar img").waitFor();
+  await b.keyboard.press("Escape");
   await a.locator("footer input").fill("私密文本");
   await b.locator(".typing .avatar").waitFor();
   if (await b.getByText("私密文本").count()) throw Error("group leak");
+  await a.locator("footer input").fill("");
+  for (const page of [a, b]) {
+    const pane = await page.locator(".chat").elementHandle();
+    const friend = page === a ? "小桃" : "小贺";
+    for (const who of [friend, "测试", friend, "测试"]) {
+      await page
+        .locator("aside .thread b")
+        .filter({ hasText: who })
+        .first()
+        .click();
+      const stable = await pane.evaluate(
+        async (el, expected) => {
+          for (let i = 0; i < 8; i++) {
+            await new Promise(requestAnimationFrame);
+            if (
+              !el.isConnected ||
+              getComputedStyle(el).transform !== "none" ||
+              !el.querySelector(".stream").textContent.includes(expected) ||
+              el.querySelector(".bubble")?.getAnimations().length
+            )
+              return false;
+          }
+          return true;
+        },
+        who === "测试" ? "群头像测试" : "阅读位置",
+      );
+      if (!stable)
+        throw Error("Conversation shifted or flashed during switch " + who);
+    }
+  }
   console.log("Browser chat OK");
 } finally {
   await browser.close();

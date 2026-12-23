@@ -1,4 +1,5 @@
 import AVKit
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UserNotifications
@@ -146,7 +147,8 @@ struct GroupPanel: View {
                 "title": title, "intro": intro, "announcement": announcement, "cmd": "profile",
                 "room": r.id,
               ]
-              if let data = try await photo?.loadTransferable(type: Data.self) {
+              if let photo {
+                let data = try await photo.avatarJPEG()
                 body["avatar"] = try await s.upload(data, "avatar.jpg").key
               }
               try await s.modify("groupEdit", body)
@@ -218,11 +220,10 @@ struct GroupPanel: View {
   }
 }
 func nativeImage(_ data: Data) -> Image {
-  #if os(iOS)
-    Image(uiImage: UIImage(data: data) ?? UIImage())
-  #else
-    Image(nsImage: NSImage(data: data) ?? NSImage())
-  #endif
+  guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+    let thumbnail = PickedMedia.thumbnail(source, maxPixel: 960)
+  else { return Image(systemName: "photo") }
+  return Image(decorative: thumbnail, scale: 1)
 }
 func copyText(_ text: String) {
   #if os(iOS)
@@ -236,14 +237,14 @@ struct MediaView: View {
   @Environment(Session.self) var s
   let media: Media, room: String
   var small = false
-  @State private var data: Data?
+  @State private var preview: Image?
   @State private var url: URL?
   @State private var player: AVPlayer?
   @State private var failed = false
   var body: some View {
     VStack {
-      if let data, media.mime.hasPrefix("image/") {
-        nativeImage(data).resizable().scaledToFit().frame(
+      if let preview {
+        preview.resizable().scaledToFit().frame(
           maxWidth: small ? 64 : media.sticker == true ? 130 : 240,
           maxHeight: small ? 64 : media.sticker == true ? 130 : 240
         ).clipShape(RoundedRectangle(cornerRadius: 14))
@@ -273,14 +274,14 @@ struct MediaView: View {
         if media.mime.hasPrefix("video/") {
           player = AVPlayer(url: file)
         } else if media.mime.hasPrefix("image/") {
-          data = bytes
+          preview = nativeImage(bytes)
         }
       } catch { failed = true }
     }.onDisappear {
       player?.pause()
       if let url { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
       url = nil
-      data = nil
+      preview = nil
       player = nil
     }
   }

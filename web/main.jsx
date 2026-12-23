@@ -332,6 +332,14 @@ function Login() {
     </main>
   );
 }
+function AvatarPhoto({ src, fallback }) {
+  const [failed, setFailed] = state(null);
+  return src && src !== failed ? (
+    <img alt="" src={src} onError={() => setFailed(src)} />
+  ) : (
+    fallback
+  );
+}
 function Attachment({ file, room, sticker = false }) {
   const [url, set] = state("");
   const box = useRef(null),
@@ -445,7 +453,10 @@ function App() {
         const ids = new Set(old.map((x) => x._id));
         return h.rows.filter((x) => !ids.has(x._id)).concat(old);
       });
-      requestAnimationFrame(() => (el.scrollTop += el.scrollHeight - height));
+      requestAnimationFrame(() => {
+        if (activeRoom.current === rid)
+          el.scrollTop += el.scrollHeight - height;
+      });
     } finally {
       olderBusy.current = false;
     }
@@ -488,7 +499,9 @@ function App() {
   }, [!!s]);
   const ws = useRef(),
     timers = useRef({}),
-    end = useRef(),
+    stream = useRef(),
+    recent = useRef(new Map()),
+    [arrivals, setArrivals] = state([]),
     follow = useRef(true),
     [away, setAway] = state(false),
     [anchor, setAnchor] = state(null),
@@ -664,6 +677,7 @@ function App() {
         if (!cancelled && !h.ids) pages(h.more);
         function apply() {
           cursor.current = h.version;
+          if (h.ids) setArrivals(h.rows.map((m) => m._id));
           hist((old) => {
             if (
               h.ids?.length === 1 &&
@@ -723,9 +737,21 @@ function App() {
       cancelled = true;
     };
   }, [s, rid, filter.show]);
-  effect(() => {
-    if (follow.current && !filter.show) end.current?.scrollIntoView();
+  // Keep scrolling local to the conversation and finish before the browser paints.
+  React.useLayoutEffect(() => {
+    const el = stream.current;
+    if (el && follow.current && !filter.show) el.scrollTop = el.scrollHeight;
   }, [rows.at(-1)?._id, rid, filter.show]);
+  React.useLayoutEffect(() => {
+    const el = stream.current;
+    if (!el || filter.show) return;
+    const observer = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, [rid, filter.show]);
   React.useLayoutEffect(() => {
     const el = menu.current;
     if (modal !== "消息" || !el || !anchor) return;
@@ -745,10 +771,16 @@ function App() {
     return () => window.removeEventListener("resize", dismiss);
   }, [modal, anchor]);
   effect(() => {
-    if (rid && cursor.current) cache("room/" + rid, rows.slice(-40));
+    if (!rid || !cursor.current) return;
+    const last = rows.slice(-40);
+    const rooms = recent.current;
+    rooms.delete(rid);
+    rooms.set(rid, last);
+    if (rooms.size > 6) rooms.delete(rooms.keys().next().value);
+    cache("room/" + rid, last);
   }, [rid, rows]);
   effect(() => {
-    if (rid)
+    if (rid && !recent.current.has(rid))
       cache("room/" + rid).then((x) => {
         if (x && activeRoom.current === rid && !cursor.current) hist(x);
       });
@@ -826,7 +858,9 @@ function App() {
     );
   const { me, people, rooms, requests } = s;
   const user = (id) =>
-    people.find((u) => u.uid === id) || { nick: "用户 " + id, uid: id };
+    id === me.uid
+      ? me
+      : people.find((u) => u.uid === id) || { nick: "用户 " + id, uid: id };
   const name = (u) => me.notes[u.uid] || u.nick,
     peer = (x) => user(x.members.find((v) => v !== me.uid)),
     title = (x) => x.title || name(peer(x));
@@ -859,13 +893,10 @@ function App() {
               }
         }
       >
-        {group ? (
-          <Users />
-        ) : u.avatar ? (
-          <img alt="" src={u.avatar} />
-        ) : (
-          u.nick[0]
-        )}
+        <AvatarPhoto
+          src={group ? null : u.avatar}
+          fallback={group ? <Users /> : Array.from(u.nick || u.name || "?")[0]}
+        />
       </span>
     );
   }
@@ -919,7 +950,8 @@ function App() {
     search({});
     pages(false);
     cursor.current = undefined;
-    hist([]);
+    setArrivals([]);
+    hist(recent.current.get(id) || []);
     draft("");
     pick(false);
     select(id);
@@ -1193,7 +1225,7 @@ function App() {
             >
               {x.avatar ? (
                 <span className="avatar">
-                  <img src={x.avatar} />
+                  <AvatarPhoto src={x.avatar} fallback={<Users />} />
                 </span>
               ) : x.title ? (
                 <span className="mosaic">
@@ -1246,7 +1278,6 @@ function App() {
       <Divider />
       <section
         className={"chat " + (dragging ? "dragging" : "")}
-        key={rid}
         onDragOver={(e) => {
           if (!e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
@@ -1287,7 +1318,7 @@ function App() {
               >
                 {r.avatar ? (
                   <span className="avatar">
-                    <img src={r.avatar} />
+                    <AvatarPhoto src={r.avatar} fallback={<Users />} />
                   </span>
                 ) : (
                   avatar(peer(r), r.title)
@@ -1375,6 +1406,7 @@ function App() {
             )}
             <div
               className="stream"
+              ref={stream}
               onScroll={(e) => {
                 const el = e.currentTarget;
                 follow.current =
@@ -1382,9 +1414,9 @@ function App() {
                 setAway(!follow.current);
               }}
               onPointerDown={(e) => {
-                if (e.target === e.currentTarget)
-                  document.activeElement?.blur();
-                if (e.target === e.currentTarget && !r.title)
+                const blankArea = !e.target.closest(".bubble,button,a");
+                if (blankArea) document.activeElement?.blur();
+                if (blankArea && !r.title)
                   blank.current = setTimeout(() => open("碰一碰"), 480);
               }}
               onPointerUp={() => clearTimeout(blank.current)}
@@ -1392,203 +1424,240 @@ function App() {
               onPointerLeave={() => clearTimeout(blank.current)}
               style={{ backgroundColor: r.pref?.background || undefined }}
             >
-              {morePages && (
-                <center>
-                  <button onClick={() => run(older)}>更早消息 ↑</button>
-                </center>
-              )}
-              {rows.filter(matches).map((m, i, list) => (
-                <React.Fragment key={m._id}>
-                  {(!i ||
-                    new Date(list[i - 1].time).toDateString() !==
-                      new Date(m.time).toDateString()) && (
-                    <center>
-                      <span>{new Date(m.time).toLocaleDateString()}</span>
-                    </center>
-                  )}
-                  <div
-                    id={m._id}
-                    className={
-                      "bubble " +
-                      layout(m) +
-                      (m.pat && !m.recalled ? " pat-notice " : "") +
-                      (i &&
-                      !list[i - 1].pat &&
-                      list[i - 1].from === m.from &&
-                      m.time - list[i - 1].time < 120000
-                        ? "joined "
-                        : "") +
-                      (m.from === me.uid ? "mine" : "") +
-                      (m.mentions?.some((x) => !x || x === me.uid)
-                        ? " mentioned"
-                        : "")
-                    }
-                    {...hold((e) => actionMenu(m, e))}
-                    {...swipe(m, () => options({ ...opts, reply: m._id }))}
-                    onDoubleClick={() =>
-                      !m.recalled && !m.burn && msg("react", m, { emoji: "👍" })
-                    }
-                  >
-                    {r.title &&
-                      !(
-                        i &&
-                        !list[i - 1].pat &&
-                        list[i - 1].from === m.from &&
-                        m.time - list[i - 1].time < 120000
-                      ) && (
-                        <strong
-                          className={shake === m.from ? "shake" : ""}
-                          onClick={() => {
-                            if (m.from !== me.uid)
-                              sendData({ room: rid, pat: m.from });
-                          }}
-                        >
-                          {label(m.from)}
-                        </strong>
+              <div className="timeline">
+                {morePages && (
+                  <center>
+                    <button onClick={() => run(older)}>更早消息 ↑</button>
+                  </center>
+                )}
+                {rows.filter(matches).map((m, i, list) => {
+                  const prev = list[i - 1];
+                  const dayStart =
+                    !prev ||
+                    new Date(prev.time).toDateString() !==
+                      new Date(m.time).toDateString();
+                  const notice = m.pat && !m.recalled;
+                  const joined =
+                    !dayStart &&
+                    !prev.pat &&
+                    !notice &&
+                    prev.from === m.from &&
+                    m.time - prev.time < 120000;
+                  const sender = user(m.from);
+                  return (
+                    <React.Fragment key={m._id}>
+                      {dayStart && (
+                        <center>
+                          <span>{new Date(m.time).toLocaleDateString()}</span>
+                        </center>
                       )}
-                    {m.reply && (
-                      <blockquote>
-                        {rows.find((q) => q._id === m.reply)?.text ||
-                          "原消息不可用"}
-                      </blockquote>
-                    )}
-                    {m.edited && <small>已编辑</small>}
-                    {m.widget ? (
-                      <Card {...{ m, label, run, visit }} />
-                    ) : m.spoiler ? (
-                      <Spoiler key={m.edited} value={m.spoiler} />
-                    ) : null}
-                    {m.box && (
-                      <button onClick={() => open("密聊")}>打开密聊</button>
-                    )}
-                    {m.file && !m.widget && !m.box && (
-                      <Attachment file={m.file} room={rid} />
-                    )}
-                    {m.burn && !m.consumed ? (
-                      <button
-                        onClick={() =>
-                          run(async () => {
-                            const v = await api("message", {
-                              room: rid,
-                              mid: m._id,
-                              cmd: "open",
-                            });
-                            extra(v);
-                            open("阅后即焚");
-                          })
-                        }
-                      >
-                        🔥 点击查看
-                      </button>
-                    ) : (
-                      !m.widget &&
-                      !m.spoiler &&
-                      !m.links?.[0]?.only &&
-                      !(
-                        m.file &&
-                        layout(m) &&
-                        m.text === "📎 " + m.file.name
-                      ) &&
-                      (emojiOnly(m) ? (
-                        <span className="jumbo">{m.text}</span>
-                      ) : (
-                        m.text
-                      ))
-                    )}
-                    {m.links?.map((link, index) => (
-                      <LinkCard
-                        key={link.url}
-                        room={rid}
-                        mid={m._id}
-                        index={index}
-                        link={link}
-                      />
-                    ))}
-                    {m.options?.map((o, j) => (
-                      <button
-                        className={m.votes?.[me.uid] === j ? "chosen" : ""}
-                        key={j}
-                        onClick={() => msg("vote", m, { index: j })}
-                      >
-                        {o} ·{" "}
-                        {
-                          Object.values(m.votes || {}).filter((x) => x === j)
-                            .length
-                        }
-                      </button>
-                    ))}
-                    {!m.burn && !m.recalled && (
                       <div
-                        className="quick"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onDoubleClick={(e) => e.stopPropagation()}
+                        className={
+                          notice
+                            ? "notice-row"
+                            : "message-row" +
+                              (m.from === me.uid ? " outgoing" : "")
+                        }
                       >
-                        {btn(Reply, "引用回复", () => {
-                          options({ ...opts, reply: m._id });
-                          document.querySelector("footer input")?.focus();
-                        })}
-                        {btn(
-                          ThumbsUp,
-                          "点赞",
-                          () => msg("react", m, { emoji: "👍" }),
-                          m.reactions?.[me.uid] === "👍",
+                        {!notice && !joined && (
+                          <button
+                            className={
+                              "sender-photo" +
+                              (shake === m.from ? " shake" : "")
+                            }
+                            aria-label={name(sender) + " 的个人主页"}
+                            onClick={() => visit(m.from)}
+                          >
+                            {avatar(sender)}
+                          </button>
                         )}
-                        {btn(
-                          Star,
-                          m.star ? "取消收藏" : "收藏",
-                          () => msg("star", m),
-                          m.star,
-                        )}
-                      </div>
-                    )}
-                    <time>
-                      {m.star ? "★ " : ""}
-                      {time(m.time)} {receipt(m)}
-                    </time>
-                    {!m.recalled && (
-                      <button
-                        className="dots"
-                        aria-label="消息操作"
-                        onClick={(e) => actionMenu(m, e)}
-                      >
-                        ···
-                      </button>
-                    )}
-                    {m.reactions && (
-                      <div>{Object.values(m.reactions).join(" ")}</div>
-                    )}
-                  </div>
-                </React.Fragment>
-              ))}
-              {outbox
-                .filter((x) => x.room === rid)
-                .map((x) => (
-                  <div key={x.id} className="bubble mine">
-                    {x.spoiler ? "[剧透]" : x.text}
-                    <small>
-                      {x.failed ? (
-                        <button
-                          onClick={() => {
-                            queue((old) => old.filter((y) => y.id !== x.id));
-                            sendData(x);
-                          }}
+                        <div
+                          id={m._id}
+                          className={
+                            "bubble " +
+                            (arrivals.includes(m._id) ? "arrival " : "") +
+                            layout(m) +
+                            (notice ? " pat-notice " : "") +
+                            (joined ? "joined " : "") +
+                            (m.from === me.uid ? "mine" : "") +
+                            (m.mentions?.some((x) => !x || x === me.uid)
+                              ? " mentioned"
+                              : "")
+                          }
+                          {...hold((e) => actionMenu(m, e))}
+                          {...swipe(m, () =>
+                            options({ ...opts, reply: m._id }),
+                          )}
+                          onDoubleClick={() =>
+                            !m.recalled &&
+                            !m.burn &&
+                            msg("react", m, { emoji: "👍" })
+                          }
                         >
-                          发送失败 · 重试
-                        </button>
-                      ) : (
-                        "发送中…"
-                      )}
-                    </small>
-                  </div>
-                ))}
-              <div ref={end} />
+                          {r.title && !joined && !notice && (
+                            <strong
+                              className={shake === m.from ? "shake" : ""}
+                              onClick={() => {
+                                if (m.from !== me.uid)
+                                  sendData({ room: rid, pat: m.from });
+                              }}
+                            >
+                              {label(m.from)}
+                            </strong>
+                          )}
+                          {m.reply && (
+                            <blockquote>
+                              {rows.find((q) => q._id === m.reply)?.text ||
+                                "原消息不可用"}
+                            </blockquote>
+                          )}
+                          {m.edited && <small>已编辑</small>}
+                          {m.widget ? (
+                            <Card {...{ m, label, run, visit }} />
+                          ) : m.spoiler ? (
+                            <Spoiler key={m.edited} value={m.spoiler} />
+                          ) : null}
+                          {m.box && (
+                            <button onClick={() => open("密聊")}>
+                              打开密聊
+                            </button>
+                          )}
+                          {m.file && !m.widget && !m.box && (
+                            <Attachment file={m.file} room={rid} />
+                          )}
+                          {m.burn && !m.consumed ? (
+                            <button
+                              onClick={() =>
+                                run(async () => {
+                                  const v = await api("message", {
+                                    room: rid,
+                                    mid: m._id,
+                                    cmd: "open",
+                                  });
+                                  extra(v);
+                                  open("阅后即焚");
+                                })
+                              }
+                            >
+                              🔥 点击查看
+                            </button>
+                          ) : (
+                            !m.widget &&
+                            !m.spoiler &&
+                            !m.links?.[0]?.only &&
+                            !(
+                              m.file &&
+                              layout(m) &&
+                              m.text === "📎 " + m.file.name
+                            ) &&
+                            (emojiOnly(m) ? (
+                              <span className="jumbo">{m.text}</span>
+                            ) : (
+                              m.text
+                            ))
+                          )}
+                          {m.links?.map((link, index) => (
+                            <LinkCard
+                              key={link.url}
+                              room={rid}
+                              mid={m._id}
+                              index={index}
+                              link={link}
+                            />
+                          ))}
+                          {m.options?.map((o, j) => (
+                            <button
+                              className={
+                                m.votes?.[me.uid] === j ? "chosen" : ""
+                              }
+                              key={j}
+                              onClick={() => msg("vote", m, { index: j })}
+                            >
+                              {o} ·{" "}
+                              {
+                                Object.values(m.votes || {}).filter(
+                                  (x) => x === j,
+                                ).length
+                              }
+                            </button>
+                          ))}
+                          {!m.burn && !m.recalled && (
+                            <div
+                              className="quick"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                            >
+                              {btn(Reply, "引用回复", () => {
+                                options({ ...opts, reply: m._id });
+                                document.querySelector("footer input")?.focus();
+                              })}
+                              {btn(
+                                ThumbsUp,
+                                "点赞",
+                                () => msg("react", m, { emoji: "👍" }),
+                                m.reactions?.[me.uid] === "👍",
+                              )}
+                              {btn(
+                                Star,
+                                m.star ? "取消收藏" : "收藏",
+                                () => msg("star", m),
+                                m.star,
+                              )}
+                            </div>
+                          )}
+                          <time>
+                            {m.star ? "★ " : ""}
+                            {time(m.time)} {receipt(m)}
+                          </time>
+                          {!m.recalled && (
+                            <button
+                              className="dots"
+                              aria-label="消息操作"
+                              onClick={(e) => actionMenu(m, e)}
+                            >
+                              ···
+                            </button>
+                          )}
+                          {m.reactions && (
+                            <div>{Object.values(m.reactions).join(" ")}</div>
+                          )}
+                        </div>
+                      </div>
+                    </React.Fragment>
+                  );
+                })}
+                {outbox
+                  .filter((x) => x.room === rid)
+                  .map((x) => (
+                    <div key={x.id} className="bubble mine">
+                      {x.spoiler ? "[剧透]" : x.text}
+                      <small>
+                        {x.failed ? (
+                          <button
+                            onClick={() => {
+                              queue((old) => old.filter((y) => y.id !== x.id));
+                              sendData(x);
+                            }}
+                          >
+                            发送失败 · 重试
+                          </button>
+                        ) : (
+                          "发送中…"
+                        )}
+                      </small>
+                    </div>
+                  ))}
+              </div>
             </div>
             <footer>
               {away && !filter.show && (
                 <button
                   className="jump"
                   aria-label="回到最新消息"
-                  onClick={() => end.current?.scrollIntoView()}
+                  onClick={() => {
+                    const el = stream.current;
+                    el.scrollTop = el.scrollHeight;
+                  }}
                 >
                   ↓
                 </button>

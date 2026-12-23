@@ -1522,3 +1522,53 @@ footer {
 .pat-notice :is(time, strong, .quick) {
   display: none;
 }
+.message-row {
+  --face: 34px;
+  position: relative;
+  display: flow-root;
+  padding-left: calc(var(--face) + 9px);
+  min-height: calc(var(--face) + 8px);
+}
+.message-row.outgoing {
+  padding: 0 calc(var(--face) + 9px) 0 0;
+}
+.sender-photo {
+  position: absolute;
+  left: 0;
+  top: 8px;
+  padding: 0;
+  border-radius: 50%;
+}
+.outgoing .sender-photo {
+  left: auto;
+  right: 0;
+}
+.sender-photo .avatar {
+  height: var(--face);
+  width: var(--face);
+  font-size: 14px;
+}
+.message-row:has(.joined) {
+  min-height: 0;
+}
+.message-row .bubble.joined {
+  margin-top: 0;
+}
+@media (max-width: 600px) {
+  .message-row {
+    --face: 30px;
+  }
+  .message-row .bubble {
+    max-width: 92%;
+  }
+}
+.chat .stream {
+  scrollbar-gutter: stable;
+  overflow-anchor: none;
+}
+.timeline {
+  display: flow-root;
+}
+.stream .bubble:not(.arrival) {
+  animation: none;
+}

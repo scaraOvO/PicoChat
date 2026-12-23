@@ -17,8 +17,8 @@
         guard let item else { return }
         s.run {
           defer { photo = nil }
-          guard let data = try await item.loadTransferable(type: Data.self),
-            let image = CIImage(data: data),
+          let data = try await item.pickedMedia().jpeg(maxPixel: 2048)
+          guard let image = CIImage(data: data),
             let code = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: nil)?
               .features(in: image).first as? CIQRCodeFeature, let link = code.messageString,
             link.hasPrefix(s.base + "/?friend="),

@@ -188,6 +188,9 @@ node tests/next.mjs
 node tests/desktop.mjs
 node ui-test.mjs
 node tests/chat.mjs
+node tests/windows-tray.mjs
+swiftc Session.swift PickedMedia.swift tests/Media.swift -o /tmp/pico-media-test
+/tmp/pico-media-test
 swiftc Session.swift tests/Native.swift -o /tmp/pico-native-test
 /tmp/pico-native-test
 docker compose -p picoqa down
@@ -200,3 +203,7 @@ docker compose -p picoqa down
 打开 [服务状态](https://pico.xym.one/status) 或自建站点的 `/status`，查看接口、实时连接、数据库和文件存储的可用性。前两项计时来自浏览器（实时连接只检查 WebSocket 握手），后两项来自服务端。页面在前台每 30 秒刷新。
 
 公开接口 `GET /api/status` 共享 10 秒的依赖检查结果。数据库与文件存储均正常时返回 HTTP 200，任一异常时返回 503。JSON 含 `ok`、`checkedAt`（毫秒时间戳）、`database` 和 `storage`，各依赖返回 `ok` 和成功时的耗时 `ms`。容器继续使用 `/health`。
+
+## 贡献者
+
+- [@SuzumiTsuki](https://github.com/SuzumiTsuki) · 反馈了[选中图片后应用闪退的问题 #2](https://github.com/scaraOvO/PicoChat/issues/2)。

@@ -214,24 +214,26 @@ struct Chat: View {
         isPresented: $photos, selection: $photo, matching: .any(of: [.images, .videos]),
         preferredItemEncoding: .current
       )
-      .onChange(of: photo) { _, item in
-        s.run {
-          defer { photo = nil }
-          if let item, let bytes = try await item.loadTransferable(type: Data.self) {
-            file = try await s.upload(
-              bytes,
-              "PicoChat." + (item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"))
-          }
-        }
+      .task(id: photo) {
+        guard let item = photo else { return }
+        defer { if photo == item { photo = nil } }
+        do {
+          let media = try await item.pickedMedia()
+          try Task.checkCancellation()
+          let uploaded = try await s.upload(media.data, media.name)
+          try Task.checkCancellation()
+          file = uploaded
+        } catch { if !Task.isCancelled { s.error = error.localizedDescription } }
       }
-      .onChange(of: sticker) { _, item in
-        s.run {
-          defer { sticker = nil }
-          if let bytes = try await item?.loadTransferable(type: Data.self) {
-            _ = try await s.upload(bytes, "sticker.png", sticker: true)
-            try await s.refresh()
-          }
-        }
+      .task(id: sticker) {
+        guard let item = sticker else { return }
+        defer { if sticker == item { sticker = nil } }
+        do {
+          let media = try await item.pickedMedia()
+          try Task.checkCancellation()
+          _ = try await s.upload(media.data, media.name, sticker: true)
+          try await s.refresh()
+        } catch { if !Task.isCancelled { s.error = error.localizedDescription } }
       }
       .sensoryFeedback(.impact, trigger: s.shaken) { _, v in v == s.me.uid }
   }
