@@ -116,9 +116,17 @@ struct Avatar: View {
   var size: CGFloat = 40
   var body: some View {
     ZStack {
-      Circle().fill(.teal.opacity(0.14))
-      Text(String(p.nick.prefix(1))).foregroundStyle(.teal).font(
-        .system(size: size * 0.42, weight: .medium))
+      #if os(iOS)
+        let tint = [Color.teal, .indigo, .orange, .blue, .pink, .purple][Int(p.uid.magnitude % 6)]
+        Circle().fill(tint.opacity(0.17).gradient)
+        Text(String(p.nick.prefix(1))).font(
+          .system(size: size * 0.42, weight: .semibold, design: .rounded)
+        ).foregroundStyle(.primary.opacity(0.76))
+      #else
+        Circle().fill(.teal.opacity(0.14))
+        Text(String(p.nick.prefix(1))).foregroundStyle(.teal).font(
+          .system(size: size * 0.42, weight: .medium))
+      #endif
       if !p.avatar.isEmpty {
         AsyncImage(url: URL(string: s.base + p.avatar)) { image in
           image.resizable().scaledToFill()
@@ -155,18 +163,16 @@ struct Root: View {
   @State private var looking = false
   @State private var category = ""
   @State private var hidden = false
+  #if os(iOS)
+    @State private var unreadOnly = false
+    @FocusState private var finding: Bool
+  #endif
   private var pending: Int { s.snapshot?.requests.count ?? 0 }
   private var plusMenu: some View {
     Menu {
       if tab == 0 {
         Button(hidden ? "返回消息" : "隐藏会话", systemImage: "eye.slash") { hidden.toggle() }
       }
-      #if os(iOS)
-        Button("搜索", systemImage: "magnifyingglass") {
-          looking.toggle()
-          search = ""
-        }
-      #endif
       Button("用链接入群", systemImage: "link") { modal = "加入群聊" }
       Button("添加好友", systemImage: "person.badge.plus") { modal = "添加好友" }
       Button("创建群聊", systemImage: "person.3") { modal = "创建群聊" }
@@ -183,7 +189,11 @@ struct Root: View {
   }
   private func roomList(_ friends: Bool) -> some View {
     let filtered = s.rooms.filter { r in
-      (friends
+      #if os(iOS)
+        if !friends && !hidden && unreadOnly && (r.unread ?? 0) == 0 { return false }
+      #endif
+      return
+        (friends
         ? r.owner == nil && (category.isEmpty || r.pref?.category == category)
         : (r.pref?.hidden ?? false) == hidden)
         && (!looking || category.isEmpty || r.pref?.category == category)
@@ -198,22 +208,31 @@ struct Root: View {
       get: { tab == (friends ? 1 : 0) ? s.selected : nil },
       set: { if tab == (friends ? 1 : 0) { s.selected = $0 } })
     return List(selection: selection) {
-      if friends || looking {
+      let categories = Array(Set(s.rooms.compactMap { $0.pref?.category }.filter { !$0.isEmpty }))
+        .sorted()
+      #if os(iOS)
+        let showCategories = !categories.isEmpty || !category.isEmpty
+      #else
+        let showCategories = true
+      #endif
+      if (friends || looking) && showCategories {
         Picker("分组", selection: $category) {
           Text("全部").tag("")
-          ForEach(
-            Array(Set(s.rooms.compactMap { $0.pref?.category }.filter { !$0.isEmpty })).sorted(),
-            id: \.self
-          ) { Text($0).tag($0) }
+          ForEach(categories, id: \.self) { Text($0).tag($0) }
         }
       }
       if looking {
         HStack {
           Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
           TextField("搜索", text: $search)
+            #if os(iOS)
+              .focused($finding).onAppear { finding = true }.textInputAutocapitalization(.never)
+              .autocorrectionDisabled().textFieldStyle(.plain)
+            #endif
           Icon("xmark.circle.fill", "关闭搜索") {
             search = ""
             looking = false
+            if !friends { category = "" }
           }
         }
       }
@@ -226,58 +245,67 @@ struct Root: View {
       }
       ForEach(items) { r in
         NavigationLink(value: r.id) {
-          HStack(spacing: 12) {
-            if let avatar = r.avatar {
-              Avatar(p: Person(uid: 0, nick: r.title ?? "", avatar: avatar))
-            } else if r.owner != nil {
-              LazyVGrid(
-                columns: Array(repeating: GridItem(.fixed(19), spacing: 2), count: 2), spacing: 2
-              ) {
-                ForEach(r.members.prefix(4), id: \.self) { uid in Avatar(p: s.user(uid), size: 19) }
-              }.frame(width: 42, height: 42).background(
-                .quaternary, in: RoundedRectangle(cornerRadius: 11)
-              ).accessibilityHidden(true)
-            } else {
-              Avatar(p: s.peer(r))
-            }
-            VStack(alignment: .leading, spacing: 5) {
-              HStack(spacing: 5) {
-                Text(s.title(r)).font(.headline).lineLimit(1)
-                Spacer(minLength: 0)
-                if !friends && r.time > 0 {
-                  let date = Date(timeIntervalSince1970: r.time / 1000)
-                  Text(
-                    Calendar.current.isDateInToday(date)
-                      ? date.formatted(date: .omitted, time: .shortened)
-                      : Calendar.current.isDateInYesterday(date)
-                        ? "昨天" : date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
-                  )
-                  .font(.caption).foregroundStyle(.secondary).fixedSize()
-                }
+          #if os(iOS)
+            ThreadRow(r: r, friend: friends)
+          #else
+            HStack(spacing: 12) {
+              if let avatar = r.avatar {
+                Avatar(p: Person(uid: 0, nick: r.title ?? "", avatar: avatar))
+              } else if r.owner != nil {
+                LazyVGrid(
+                  columns: Array(repeating: GridItem(.fixed(19), spacing: 2), count: 2), spacing: 2
+                ) {
+                  ForEach(r.members.prefix(4), id: \.self) { uid in Avatar(p: s.user(uid), size: 19)
+                  }
+                }.frame(width: 42, height: 42).background(
+                  .quaternary, in: RoundedRectangle(cornerRadius: 11)
+                ).accessibilityHidden(true)
+              } else {
+                Avatar(p: s.peer(r))
               }
-              HStack(spacing: 5) {
-                Text(
-                  friends || r.last.isEmpty
-                    ? (r.owner == nil ? s.peer(r).status : "\(r.members.count) 位成员")
-                    : (r.owner != nil ? (r.lastFrom.map { s.member($0, r) + "：" } ?? "") : "")
-                      + r.last
-                )
-                .font(.subheadline).lineLimit(1)
-                Spacer(minLength: 0)
-                if r.pref?.pin == true { Image(systemName: "pin.fill").font(.caption) }
-                if r.pref?.quiet == true { Image(systemName: "bell.slash").font(.caption) }
-                if !friends, let n = r.unread, n > 0 {
-                  Text(n > 99 ? "99+" : String(n)).font(.caption.bold())
-                    .foregroundStyle(.white).padding(.horizontal, 5).frame(
-                      minWidth: 18, minHeight: 18
+              VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                  Text(s.title(r)).font(.headline).lineLimit(1)
+                  Spacer(minLength: 0)
+                  if !friends && r.time > 0 {
+                    let date = Date(timeIntervalSince1970: r.time / 1000)
+                    Text(
+                      Calendar.current.isDateInToday(date)
+                        ? date.formatted(date: .omitted, time: .shortened)
+                        : Calendar.current.isDateInYesterday(date)
+                          ? "昨天" : date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
                     )
-                    .background(r.pref?.quiet == true ? Color.gray : Color.red, in: Capsule())
-                    .fixedSize().accessibilityLabel("未读 \(n) 条")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize()
+                  }
                 }
-              }.foregroundStyle(.secondary)
-            }
-          }.padding(.vertical, 5)
+                HStack(spacing: 5) {
+                  Text(
+                    friends || r.last.isEmpty
+                      ? (r.owner == nil ? s.peer(r).status : "\(r.members.count) 位成员")
+                      : (r.owner != nil ? (r.lastFrom.map { s.member($0, r) + "：" } ?? "") : "")
+                        + r.last
+                  )
+                  .font(.subheadline).lineLimit(1)
+                  Spacer(minLength: 0)
+                  if r.pref?.pin == true { Image(systemName: "pin.fill").font(.caption) }
+                  if r.pref?.quiet == true { Image(systemName: "bell.slash").font(.caption) }
+                  if !friends, let n = r.unread, n > 0 {
+                    Text(n > 99 ? "99+" : String(n)).font(.caption.bold())
+                      .foregroundStyle(.white).padding(.horizontal, 5).frame(
+                        minWidth: 18, minHeight: 18
+                      )
+                      .background(r.pref?.quiet == true ? Color.gray : Color.red, in: Capsule())
+                      .fixedSize().accessibilityLabel("未读 \(n) 条")
+                  }
+                }.foregroundStyle(.secondary)
+              }
+            }.padding(.vertical, 5)
+          #endif
         }
+        #if os(iOS)
+          .listRowInsets(EdgeInsets(top: 12, leading: 18, bottom: 12, trailing: 14))
+          .alignmentGuide(.listRowSeparatorLeading) { _ in 66 }
+        #endif
         .listRowBackground(!friends && r.pref?.pin == true ? Color.teal.opacity(0.08) : nil)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
           if !friends {
@@ -301,15 +329,62 @@ struct Root: View {
     }
     .overlay {
       if items.isEmpty && !search.isEmpty {
-        ContentUnavailableView("无匹配结果", systemImage: "magnifyingglass")
+        ContentUnavailableView("无匹配结果", systemImage: "magnifyingglass").allowsHitTesting(false)
       } else if items.isEmpty && !looking && (!friends || pending == 0) {
-        Icon("person.badge.plus", "添加好友") { modal = "添加好友" }.font(.largeTitle)
+        #if os(iOS)
+          if unreadOnly && !friends && !hidden {
+            ContentUnavailableView {
+              Label("没有未读消息", systemImage: "checkmark.bubble")
+            } actions: {
+              Button("显示全部") { unreadOnly = false }
+            }
+          } else {
+            ContentUnavailableView {
+              Label(
+                hidden && !friends ? "暂无隐藏会话" : friends ? "还没有好友" : "还没有消息",
+                systemImage: hidden && !friends ? "eye.slash" : "bubble.left.and.bubble.right")
+            } actions: {
+              if hidden && !friends {
+                Button("返回消息") { hidden = false }
+              } else {
+                Button("添加好友", systemImage: "person.badge.plus") { modal = "添加好友" }.buttonStyle(
+                  .borderedProminent
+                ).buttonBorderShape(.capsule)
+              }
+            }
+          }
+        #else
+          Icon("person.badge.plus", "添加好友") { modal = "添加好友" }.font(.largeTitle)
+        #endif
       }
     }
     #if os(iOS)
-      .navigationTitle(friends ? "好友" : (hidden ? "隐藏会话" : "PicoChat"))
+      .listStyle(.plain).scrollDismissesKeyboard(.interactively)
+      .navigationTitle(friends ? "好友" : (hidden ? "隐藏会话" : ""))
+      .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .primaryAction) { plusMenu }
+        if !friends && !hidden {
+          ToolbarItem(placement: .topBarLeading) {
+            Button {
+              unreadOnly.toggle()
+            } label: {
+              Image(
+                systemName: unreadOnly
+                  ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle"
+              ).contentTransition(.symbolEffect(.replace))
+            }
+            .accessibilityLabel(unreadOnly ? "显示全部会话" : "只看未读")
+            .sensoryFeedback(.selection, trigger: unreadOnly)
+          }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+          Button(looking ? "完成" : "搜索", systemImage: looking ? "checkmark" : "magnifyingglass") {
+            looking.toggle()
+            search = ""
+            if !friends { category = "" }
+          }.labelStyle(.iconOnly)
+          plusMenu
+        }
       }
     #endif
   }
@@ -345,11 +420,30 @@ struct Root: View {
             Button {
               modal = "个人设置"
             } label: {
-              HStack {
-                PersonRow(p: s.me)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-              }.padding(.vertical, 8)
-            }.buttonStyle(.plain)
+              HStack(spacing: 16) {
+                Avatar(p: s.me, size: 72)
+                VStack(alignment: .leading, spacing: 5) {
+                  HStack {
+                    Text(s.me.nick).font(.title2.bold()).lineLimit(1)
+                    if !s.me.badge.isEmpty {
+                      Text(s.me.badge).font(.caption).foregroundStyle(.tint)
+                    }
+                  }
+                  Text("@" + s.me.name).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                  if !s.me.bio.isEmpty { Text(s.me.bio).font(.callout).lineLimit(2) }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "square.and.pencil").foregroundStyle(.tint).font(.title3)
+              }.padding(.vertical, 12).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityHint("编辑个人资料")
+          }.listRowBackground(Color.clear)
+          Section {
+            NavigationLink {
+              SocialHome(p: s.me).navigationTitle("我的名片").navigationBarTitleDisplayMode(.inline)
+            } label: {
+              Label("我的名片", systemImage: "qrcode")
+            }
+            MessageLibrary()
           }
           Section {
             NavigationLink {
@@ -404,6 +498,7 @@ struct Root: View {
         mePage.tabItem { Image(systemName: "person.crop.circle").accessibilityLabel("我") }.tag(2)
       }.sensoryFeedback(.selection, trigger: tab).onChange(of: tab) { _, _ in
         s.selected = nil
+        category = ""
         looking = false
         search = ""
       }
@@ -420,6 +515,10 @@ struct Root: View {
           }.padding(.horizontal, 18).padding(.bottom, 10)
           HStack(spacing: 4) {
             TextField("搜索", text: $search)
+              #if os(iOS)
+                .focused($finding).onAppear { finding = true }.textInputAutocapitalization(.never)
+                .autocorrectionDisabled().textFieldStyle(.plain)
+              #endif
               .textFieldStyle(.roundedBorder).controlSize(.large)
               .onExitCommand { search = "" }
             if !search.isEmpty {
@@ -444,6 +543,9 @@ struct Root: View {
       if s.snapshot == nil {
         Login().onAppear {
           tab = 0
+          #if os(iOS)
+            unreadOnly = false
+          #endif
           looking = false
           search = ""
           modal = ""
@@ -885,6 +987,99 @@ enum PicoFeedback {
         SocialHome(p: person).toolbar {
           ToolbarItem(placement: .confirmationAction) { Button("完成") { show = false } }
         }
+      }
+    }
+  }
+#endif
+
+#if os(iOS)
+  private struct ThreadRow: View {
+    @Environment(Session.self) private var s
+    let r: Room, friend: Bool
+    private var preview: String {
+      if friend { return "@" + s.peer(r).name }
+      if r.last.isEmpty { return r.owner == nil ? s.peer(r).status : "\(r.members.count) 位成员" }
+      let sender = r.owner != nil ? r.lastFrom.map { s.member($0, r) + "：" } ?? "" : ""
+      return sender + r.last.replacingOccurrences(of: "\n", with: " ")
+    }
+    var body: some View {
+      HStack(spacing: 14) {
+        RoomPortrait(room: r, size: 52)
+        VStack(alignment: .leading, spacing: 6) {
+          HStack(spacing: 6) {
+            Text(s.title(r)).font(.headline).lineLimit(1)
+            if !friend && r.pref?.pin == true {
+              Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.tint)
+                .accessibilityLabel("已置顶")
+            }
+            Spacer(minLength: 2)
+            if !friend && r.time > 0 {
+              let date = Date(timeIntervalSince1970: r.time / 1000)
+              Text(
+                Calendar.current.isDateInToday(date)
+                  ? date.formatted(date: .omitted, time: .shortened)
+                  : Calendar.current.isDateInYesterday(date)
+                    ? "昨天" : date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
+              ).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+            }
+          }
+          HStack(spacing: 6) {
+            Text(preview).font(.subheadline).lineLimit(1).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            if !friend {
+              if r.pref?.quiet == true {
+                Image(systemName: "bell.slash.fill").foregroundStyle(.secondary).font(.caption)
+                  .accessibilityLabel("免打扰")
+              }
+              if let n = r.unread, n > 0 {
+                Text(n > 99 ? "99+" : String(n)).font(.caption.bold().monospacedDigit())
+                  .foregroundStyle(.white).padding(.horizontal, 5).frame(
+                    minWidth: 19, minHeight: 19
+                  ).background(r.pref?.quiet == true ? Color.gray : Color.red, in: Capsule())
+                  .fixedSize().accessibilityLabel("未读 \(n) 条")
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  struct RoomPortrait: View {
+    @Environment(Session.self) private var s
+    let room: Room, size: CGFloat
+    var body: some View {
+      if let url = room.avatar, !url.isEmpty {
+        Avatar(p: Person(uid: 0, nick: room.title ?? "", avatar: url), size: size)
+      } else if room.owner == nil {
+        let p = s.peer(room)
+        Avatar(p: p, size: size).overlay(alignment: .bottomTrailing) {
+          if p.status == "在线" {
+            Circle().fill(.green).frame(width: 13, height: 13).overlay(
+              Circle().stroke(.background, lineWidth: 2)
+            ).accessibilityLabel("在线")
+          }
+        }
+      } else {
+        let members = Array(room.members.prefix(4))
+        ZStack {
+          RoundedRectangle(cornerRadius: size * 0.3).fill(Color.teal.opacity(0.09))
+          if members.count < 2 {
+            Image(systemName: "person.3.fill").foregroundStyle(.teal)
+          } else {
+            let rows =
+              members.count == 3
+              ? [[members[0]], Array(members.suffix(2))]
+              : members.count == 2
+                ? [members] : [Array(members.prefix(2)), Array(members.suffix(2))]
+            VStack(spacing: 1) {
+              ForEach(rows.indices, id: \.self) { i in
+                HStack(spacing: 1) {
+                  ForEach(rows[i], id: \.self) { id in Avatar(p: s.user(id), size: size * 0.43) }
+                }
+              }
+            }
+          }
+        }.frame(width: size, height: size).accessibilityHidden(true)
       }
     }
   }

@@ -20,6 +20,13 @@ struct Chat: View {
   @State var caret = 0
   @State var draft = ""
   @State var privacy = false
+  #if os(iOS)
+    @State private var pasted = false
+    @State private var protectionNotice = false
+    private var halfPanel: Bool {
+      ["表情包", "聊天小组件", "实时共写", "语音", "一起听", "好友名片", "共享待办", "倒计时", "位置", "天气"].contains(sheet)
+    }
+  #endif
   @State var burn = false
   @State var quote: Message?
   @State var forwarded: Message?
@@ -82,6 +89,14 @@ struct Chat: View {
     }.background(Color(pico: r.pref?.background).opacity(0.35))
       .navigationTitle(s.title(r))
       #if os(iOS)
+        .background {
+          if r.pref?.background?.isEmpty != false {
+            LinearGradient(
+              colors: [Color.teal.opacity(0.055), Color(uiColor: .systemGroupedBackground)],
+              startPoint: .topLeading, endPoint: .bottomTrailing
+            ).ignoresSafeArea()
+          }
+        }
         .navigationBarTitleDisplayMode(.inline)
       #endif
       .animation(.easeInOut(duration: 0.22), value: privacy)
@@ -100,16 +115,14 @@ struct Chat: View {
                   ) { sendBody(["pat": s.peer(r).uid]) }
               #endif
             }
-            VStack(alignment: .leading, spacing: 1) {
-              HStack(spacing: 4) {
-                Text(s.title(r)).font(.headline).lineLimit(1)
-                #if os(iOS)
-                  if r.shared == true && !privacy {
-                    Image(systemName: "eye.circle.fill").font(.caption).foregroundStyle(.teal)
-                      .accessibilityLabel("双方打字机已开启")
-                  }
-                #endif
+            #if os(iOS)
+              if r.owner != nil {
+                Button(action: settings) { RoomPortrait(room: r, size: 32) }.accessibilityLabel(
+                  "群详情")
               }
+            #endif
+            VStack(alignment: .leading, spacing: 1) {
+              Text(s.title(r)).font(.headline).lineLimit(1)
               Text(r.owner == nil ? s.peer(r).status : String(r.members.count) + " 人").font(
                 .caption
               )
@@ -133,20 +146,37 @@ struct Chat: View {
           })
       ) {
         NavigationStack {
-          panel.navigationTitle(sheet).toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-              Icon("xmark", "关闭") {
-                sheet = ""
-                revealed = ""
+          panel.navigationTitle(sheet)
+            #if os(iOS)
+              .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+              ToolbarItem(placement: .cancellationAction) {
+                Icon("xmark", "关闭") {
+                  sheet = ""
+                  revealed = ""
+                }
               }
             }
-          }
         }
+        #if os(iOS)
+          .presentationDetents(halfPanel ? [.medium, .large] : [.large])
+          .presentationDragIndicator(halfPanel ? .visible : .automatic)
+          .presentationBackground(halfPanel ? Material.regular : Material.thick)
+          .presentationCornerRadius(halfPanel ? 32 : nil)
+        #endif
         .overlay(alignment: .bottom) { Feedback() }
         #if os(macOS)
           .frame(width: 440, height: 470)
         #endif
       }
+      #if os(iOS)
+        .alert("草稿仍受保护", isPresented: $protectionNotice) {
+          Button("好", role: .cancel) {}
+        } message: {
+          Text("清空粘贴或敏感内容，或取消剧透、定时和阅后即焚后，可恢复实时输入。")
+        }
+      #endif
       .onChange(of: phase) { _, p in
         if p != .active && sheet == "阅后即焚" {
           revealed = ""
@@ -160,6 +190,9 @@ struct Chat: View {
         }
       }
       .onChange(of: draft) { _, v in
+        #if os(iOS)
+          if v.isEmpty { pasted = false }
+        #endif
         if committing && v.isEmpty {
           committing = false
           return
@@ -249,6 +282,26 @@ struct Chat: View {
               let joined =
                 i > 0 && list[i - 1].from == m.from
                 && (m.time ?? 0) - (list[i - 1].time ?? 0) < 120000
+              #if os(iOS)
+                if let stamp = m.time {
+                  let day = Date(timeIntervalSince1970: stamp / 1000)
+                  if i == 0
+                    || !Calendar.current.isDate(
+                      day, inSameDayAs: Date(timeIntervalSince1970: (list[i - 1].time ?? 0) / 1000))
+                  {
+                    Text(
+                      Calendar.current.isDateInToday(day)
+                        ? "今天"
+                        : Calendar.current.isDateInYesterday(day)
+                          ? "昨天" : day.formatted(date: .abbreviated, time: .omitted)
+                    )
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(
+                      .horizontal, 12
+                    ).padding(.vertical, 5).background(.thinMaterial, in: Capsule()).padding(
+                      .vertical, 4)
+                  }
+                }
+              #endif
               ChatBubble(
                 m: m, r: r, joined: joined, quote: { quote = $0 },
                 forward: {
@@ -352,7 +405,7 @@ struct Chat: View {
       HStack(alignment: .top, spacing: 4) {
         SafeComposer(
           value: $draft, hint: muted ? "已禁言" : privacy ? "隐私输入" : "消息",
-          protect: protect, submit: send, expanded: expanded,
+          protect: pastedText, submit: send, expanded: expanded,
           position: { pos in
             caret = pos
             if !privacy && !draft.isEmpty && !sensitive(draft) {
@@ -396,11 +449,7 @@ struct Chat: View {
             Button("实时共写", systemImage: "square.and.pencil") { sheet = "实时共写" }
             Button("一起听", systemImage: "music.note") { sheet = "一起听" }
             Button("好友名片", systemImage: "person.crop.rectangle") { sheet = "好友名片" }
-            Menu("聊天小组件", systemImage: "square.grid.2x2") {
-              ForEach(["共享待办", "倒计时", "位置", "天气"], id: \.self) { name in
-                Button(name) { sheet = name }
-              }
-            }
+            Button("聊天小组件", systemImage: "square.grid.2x2") { sheet = "聊天小组件" }
           #endif
           Button("照片或视频", systemImage: "photo") {
             spoiler = false
@@ -426,24 +475,65 @@ struct Chat: View {
             }
           }
         } label: {
-          Image(systemName: "plus.circle").font(.title2)
+          Image(systemName: "plus.circle").font(.title2).frame(minWidth: 32, minHeight: 36)
         }
         #if os(macOS)
           .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         #endif
         .accessibilityLabel("更多操作").help("更多操作").disabled(muted)
-        Spacer()
-        if r.owner == nil {
-          Image(systemName: privacy ? "eye.slash.fill" : "eye").frame(width: 28, height: 36)
-            .foregroundStyle(privacy ? Color.orange : Color.secondary).contentShape(Rectangle())
-            .onLongPressGesture(minimumDuration: 0.35, perform: protect).onTapGesture(
-              perform: protect
-            ).accessibilityLabel("本次隐私输入").accessibilityAddTraits(.isButton).accessibilityAction {
-              protect()
+        #if os(iOS)
+          HStack(spacing: 14) {
+            Icon("photo", "照片或视频") {
+              spoiler = false
+              s.typing("…", in: r, activity: "photo")
+              photos = true
             }
+            Icon("mic", "语音") { sheet = "语音" }
+            Icon("face.smiling", "表情包") { sheet = "表情包" }
+          }.font(.title3).foregroundStyle(.secondary).disabled(muted)
+        #endif
+        Spacer(minLength: 0)
+        if r.owner == nil {
+          #if os(iOS)
+            Image(systemName: privacy ? "eye.slash.fill" : "eye")
+              .foregroundStyle(privacy ? Color.orange : Color.secondary)
+              .frame(width: 36, height: 40).contentShape(Rectangle())
+              .gesture(
+                LongPressGesture(minimumDuration: 0.35).exclusively(before: TapGesture()).onEnded {
+                  gesture in
+                  switch gesture {
+                  case .first: protect()
+                  case .second: togglePrivacy()
+                  }
+                }
+              )
+              .accessibilityLabel(privacy ? "关闭隐私输入" : "开启隐私输入")
+              .accessibilityAddTraits(.isButton).accessibilityAction { togglePrivacy() }
+              .sensoryFeedback(.selection, trigger: privacy)
+          #else
+            Image(systemName: privacy ? "eye.slash.fill" : "eye").frame(width: 28, height: 36)
+              .foregroundStyle(privacy ? Color.orange : Color.secondary).contentShape(Rectangle())
+              .onLongPressGesture(minimumDuration: 0.35, perform: protect).onTapGesture(
+                perform: protect
+              ).accessibilityLabel("本次隐私输入").accessibilityAddTraits(.isButton).accessibilityAction {
+                protect()
+              }
+          #endif
         }
-        Icon("arrow.up.circle.fill", "发送", send).font(.title).disabled(
-          muted || draft.isEmpty && file == nil)
+        #if os(iOS)
+          Button {
+            PicoFeedback.tap()
+            send()
+          } label: {
+            Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)).frame(
+              width: 40, height: 40)
+          }.buttonStyle(.plain).foregroundStyle(
+            muted || draft.isEmpty && file == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.tint)
+          ).accessibilityLabel("发送").disabled(muted || draft.isEmpty && file == nil)
+        #else
+          Icon("arrow.up.circle.fill", "发送", send).font(.title).disabled(
+            muted || draft.isEmpty && file == nil)
+        #endif
       }
     }.padding(.horizontal, 14).padding(.vertical, 8)
       .modifier(MessageGlass(radius: 25)).padding(12)
@@ -464,6 +554,22 @@ struct Chat: View {
   @ViewBuilder var panel: some View {
     switch sheet {
     #if os(iOS)
+      case "表情包":
+        StickerTray(
+          room: r.id, selection: $sticker, draft: $draft, muted: muted,
+          sendSticker: { key in
+            sendBody(["file": key])
+            sheet = ""
+          },
+          sendText: {
+            send()
+            sheet = ""
+          })
+      case "聊天小组件":
+        WidgetTray { body in
+          sendBody(body)
+          sheet = ""
+        }
       case "密聊": SecureChat(room: r)
       case "碰一碰": TouchPad(room: r)
       case "实时共写", "语音", "一起听", "好友名片", "共享待办", "倒计时", "位置", "天气":
@@ -536,6 +642,27 @@ struct Chat: View {
   func sensitive(_ v: String) -> Bool {
     v.range(of: #"(?i)验证码|口令|密码|password|otp|(?:\d[ -]?){4}"#, options: .regularExpression) != nil
   }
+  func pastedText() {
+    #if os(iOS)
+      pasted = true
+    #endif
+    protect()
+  }
+  #if os(iOS)
+    func togglePrivacy() {
+      guard privacy else {
+        protect()
+        return
+      }
+      guard !spoiler && !burn && !scheduled && !(pasted && !draft.isEmpty) && !sensitive(draft)
+      else {
+        protectionNotice = true
+        return
+      }
+      privacy = false
+      if !draft.isEmpty { s.typing(draft, in: r, position: caret == 0 ? nil : caret) }
+    }
+  #endif
   func protect() {
     privacy = true
     s.typing("", in: r)
@@ -741,3 +868,153 @@ private struct InvitePeople: View {
     }.disabled(busy)
   }
 }
+
+#if os(iOS)
+  func emojiKey(_ value: Character) -> String {
+    "emoji-"
+      + value.unicodeScalars.filter { $0.value != 0xfe0f }.map { String($0.value, radix: 16) }
+      .joined(separator: "-")
+  }
+  private struct StickerTray: View {
+    @Environment(Session.self) private var s
+    let room: String
+    @Binding var selection: PhotosPickerItem?
+    @Binding var draft: String
+    let muted: Bool
+    let sendSticker: (String) -> Void
+    let sendText: () -> Void
+    @State private var mode = 0
+    @State private var query = ""
+    @State private var category = 0
+    @AppStorage("pico.recentEmoji") private var recent = ""
+    private var groups: [(String, String, String)] {
+      [
+        ("最近", "clock", recent),
+        ("笑脸", "face.smiling", "😀😃😄😁😆😅😂🤣🥲☺️😊😇🙂🙃😉😌😍🥰😘😋😛😝🤪🤨🧐🤓😎🥳🤩😏😒😞😔😭🥺😳😱😴🤔🫡🫠😶‍🌫️🤭"),
+        ("手势", "hand.wave", "👋🤚🖐️🖖👌🤌✌️🤞🤟🤘🤙👍👎✊👊👏🙌🫶🙏💪"),
+        ("爱心", "heart", "❤️🧡💛💚💙💜🖤🤍🩷🩵💖💗💕💞💔💘💝💓💟❣️"),
+        ("自然", "leaf", "🐶🐱🐭🐹🐰🦊🐻🐼🐨🐯🦁🐮🐷🐸🐵🐥🦆🐧🦄🦋🌷🌸🌻🌈☀️🌤️🌙⭐️"),
+        ("庆祝", "party.popper", "🎉🎊🎈🎁🎂🍰🍻🥂🏆🔥✨🎵🎶💯🎮🚀🧸🌹💐"),
+      ]
+    }
+    var body: some View {
+      VStack(spacing: 10) {
+        HStack {
+          Picker("类型", selection: $mode) {
+            Text("贴纸").tag(0)
+            Text("Emoji").tag(1)
+          }.pickerStyle(.segmented)
+          PhotosPicker(selection: $selection, matching: .images) {
+            Image(systemName: "plus.circle.fill").font(.title2)
+          }.accessibilityLabel("添加表情")
+        }.padding(.horizontal)
+        if mode == 0 {
+          let stickers = (s.me.stickers ?? []).reversed().filter {
+            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
+          }
+          if !(s.me.stickers ?? []).isEmpty {
+            HStack {
+              Image(systemName: "magnifyingglass")
+              TextField("搜索贴纸", text: $query).textFieldStyle(.plain)
+              if !query.isEmpty {
+                Button {
+                  query = ""
+                } label: {
+                  Image(systemName: "xmark.circle.fill")
+                }
+              }
+            }.foregroundStyle(.secondary).padding(10).background(.thinMaterial, in: Capsule())
+              .padding(.horizontal)
+          }
+          if stickers.isEmpty {
+            Spacer()
+            if query.isEmpty {
+              PhotosPicker(selection: $selection, matching: .images) {
+                VStack(spacing: 12) {
+                  Image(systemName: "face.smiling.inverse").font(.system(size: 52))
+                  Text("添加贴纸").font(.headline)
+                }
+              }
+            } else {
+              Text("没有匹配的贴纸").foregroundStyle(.secondary)
+            }
+            Spacer()
+          } else {
+            ScrollView {
+              LazyVGrid(columns: [GridItem(.adaptive(minimum: 68))], spacing: 10) {
+                ForEach(stickers) { media in
+                  Button {
+                    sendSticker(media.key)
+                  } label: {
+                    MediaView(media: media, room: room, small: true).frame(
+                      maxWidth: .infinity, minHeight: 70
+                    ).contentShape(Rectangle())
+                  }.buttonStyle(.plain).disabled(muted).accessibilityLabel("发送" + media.name)
+                }
+              }.padding(.horizontal)
+            }.scrollDismissesKeyboard(.interactively)
+          }
+        } else {
+          HStack {
+            ForEach(groups.indices, id: \.self) { i in
+              Button {
+                category = i
+              } label: {
+                Image(systemName: groups[i].1).frame(maxWidth: .infinity, minHeight: 36).background(
+                  category == i ? Color.teal.opacity(0.16) : .clear, in: Capsule())
+              }.accessibilityLabel(groups[i].0).disabled(i == 0 && recent.isEmpty)
+            }
+          }.padding(.horizontal)
+          ScrollView {
+            let symbols = Array(groups[category].2)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 38))], spacing: 8) {
+              ForEach(symbols.indices, id: \.self) { i in
+                Button {
+                  let value = symbols[i]
+                  draft.append(value)
+                  recent = String(([value] + recent.filter { $0 != value }).prefix(32))
+                } label: {
+                  Image(emojiKey(symbols[i])).renderingMode(.original).resizable().scaledToFit()
+                    .frame(width: 31, height: 31).frame(maxWidth: .infinity, minHeight: 42)
+                    .contentShape(Rectangle()).accessibilityLabel(String(symbols[i]))
+                }.disabled(muted)
+              }
+            }.padding(.horizontal)
+            if let url = URL(string: "https://github.com/twitter/twemoji#license") {
+              Link("Twemoji · Twitter & contributors · CC BY 4.0", destination: url).font(.caption2)
+                .padding(8)
+            }
+          }
+          HStack {
+            if !draft.isEmpty && draft.suffix(6).allSatisfy({ UIImage(named: emojiKey($0)) != nil })
+            {
+              HStack(spacing: 2) {
+                ForEach(Array(draft.suffix(6).enumerated()), id: \.offset) { _, v in
+                  Image(emojiKey(v)).resizable().scaledToFit().frame(width: 23, height: 23)
+                }
+              }.frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+              Text(draft.isEmpty ? "消息" : draft).lineLimit(1).truncationMode(.head).frame(
+                maxWidth: .infinity, alignment: .leading)
+            }
+            Button {
+              if !draft.isEmpty { draft.removeLast() }
+            } label: {
+              Image(systemName: "delete.left")
+            }.accessibilityLabel("退格")
+            Button(action: sendText) { Image(systemName: "arrow.up.circle.fill").font(.largeTitle) }
+              .disabled(draft.isEmpty || muted).accessibilityLabel("发送")
+          }.padding(.horizontal, 16).padding(.vertical, 6).background(.thinMaterial, in: Capsule())
+            .padding(.horizontal)
+        }
+      }.onAppear {
+        category = recent.isEmpty ? 1 : 0
+        if s.me.stickers?.isEmpty != false { mode = 1 }
+      }
+      .onChange(of: s.me.stickers?.last?.key) {
+        mode = 0
+        query = ""
+      }
+    }
+  }
+#endif

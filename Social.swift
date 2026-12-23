@@ -118,6 +118,8 @@
     @State private var audio: URL?
     @State private var timeout: Task<Void, Never>?
     @State private var alive = true
+    @State private var contactSearch = ""
+    @State private var selectedContact: Person?
     func post(_ kind: String, _ params: [String: Any] = [:]) {
       send(["widget": params.merging(["kind": kind]) { _, v in v }])
     }
@@ -171,15 +173,33 @@
       }
     }
     var body: some View {
+      if title == "天气" || title == "位置" {
+        PlaceComposer(weather: title == "天气", post: post)
+      } else {
+        widgetForm
+      }
+    }
+    private var widgetForm: some View {
       Form {
         switch title {
         case "好友名片":
-          ForEach([s.me] + s.friends) { p in
+          TextField("搜索好友", text: $contactSearch).textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+          let results = ([s.me] + s.friends).filter { p in
+            contactSearch.isEmpty
+              || [s.label(p), p.nick, p.name, String(p.uid)].joined(separator: " ")
+                .localizedCaseInsensitiveContains(contactSearch)
+          }
+          if results.isEmpty { Text("没有匹配的好友").foregroundStyle(.secondary) }
+          ForEach(results) { p in
             Button {
-              post("contact", ["uid": p.uid])
+              selectedContact = p
             } label: {
-              PersonRow(p: p)
-            }
+              HStack {
+                PersonRow(p: p)
+                Image(systemName: "paperplane").foregroundStyle(.tint)
+              }
+            }.buttonStyle(.plain)
           }
         case "一起听":
           Button("选择 MP3 / M4A / WAV · 8 MiB", systemImage: "music.note") { picking = true }
@@ -209,29 +229,48 @@
         case "实时共写", "共享待办":
           TextField(title == "实时共写" ? "一起写点什么…" : "每行一项", text: $value, axis: .vertical).lineLimit(
             4...12)
-          Button("发送") {
-            if title == "实时共写" {
-              post("note", ["value": value])
-            } else {
-              post("todo", ["items": value.split(separator: "\n").map(String.init)])
-            }
-          }.disabled(title == "共享待办" && value.isEmpty)
-        case "天气", "位置":
-          PlaceComposer(weather: title == "天气", post: post)
         default:
           TextField("事件名称", text: $name)
           DatePicker("目标时间", selection: $end, in: Date()...)
-          Button("发送") {
-            post("timer", ["title": name, "end": Int(end.timeIntervalSince1970 * 1000)])
-          }.disabled(name.isEmpty)
         }
         if busy { ProgressView() }
-      }.disabled(busy).onDisappear {
-        alive = false
-        if recording != nil { stop() }
-        preview?.stop()
-        if let audio { try? FileManager.default.removeItem(at: audio) }
-      }
+      }.scrollContentBackground(.hidden).scrollDismissesKeyboard(.interactively)
+        .toolbar {
+          ToolbarItem(placement: .confirmationAction) {
+            if title == "实时共写" || title == "共享待办" {
+              Button("发送", systemImage: "paperplane.fill") {
+                if title == "实时共写" {
+                  post("note", ["value": value])
+                } else {
+                  post("todo", ["items": value.split(separator: "\n").map(String.init)])
+                }
+              }.disabled(
+                title == "共享待办" && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+            } else if title == "倒计时" {
+              Button("发送", systemImage: "paperplane.fill") {
+                post("timer", ["title": name, "end": Int(end.timeIntervalSince1970 * 1000)])
+              }.disabled(
+                name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || end <= Date())
+
+            }
+          }
+        }
+        .confirmationDialog(
+          "发送好友名片",
+          isPresented: Binding(
+            get: { selectedContact != nil }, set: { if !$0 { selectedContact = nil } }),
+          presenting: selectedContact
+        ) { p in
+          Button("发送「" + p.nick + "」的名片") { post("contact", ["uid": p.uid]) }
+          Button("取消", role: .cancel) {}
+        }
+        .disabled(busy).onAppear { alive = true }.onDisappear {
+          alive = false
+          if recording != nil { stop() }
+          preview?.stop()
+          if let audio { try? FileManager.default.removeItem(at: audio) }
+        }
     }
   }
   struct WidgetBubble: View {
@@ -258,9 +297,9 @@
               }
             }
           } label: {
-            Label(w.title ?? "好友名片", systemImage: "person.crop.rectangle")
+            SharedContactCard(w: w)
           }
-          .sheet(item: $contact) { p in
+          .buttonStyle(.plain).sheet(item: $contact) { p in
             NavigationStack { SocialHome(p: p) }.presentationDetents([.medium, .large])
           }
         case "note": SharedNote(w: w, m: m)
@@ -878,89 +917,326 @@
       MKCoordinateRegion(
         center: .init(latitude: 35, longitude: 105),
         span: .init(latitudeDelta: 32, longitudeDelta: 46)))
+    @State private var search = ""
+    @State private var results: [MKMapItem] = []
+    @State private var searchMessage = ""
+    @State private var searching = false
+    @FocusState private var focused: Bool
     @State private var name = ""
+    @State private var editingName = false
+    @State private var resolving = false
     @State private var value = ""
     @State private var manual = ""
     @State private var failed = false
     @State private var query = UUID()
-    var title: String {
+    @State private var retry = UUID()
+    private var title: String {
       let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
       return text.isEmpty ? (weather ? "当地天气" : "位置") : text
     }
-    func refresh() {
+    private var keyword: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canSend: Bool {
+      locator.point != nil && !locator.locating && !resolving && keyword.isEmpty
+        && (!weather || !value.isEmpty
+          || !manual.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+    private func sendPoint() {
+      guard canSend, let p = locator.point else { return }
+      if weather {
+        post("weather", ["title": title, "value": failed ? manual : value, "forecast": !failed])
+      } else {
+        post("location", ["title": title, "lat": p.latitude, "lon": p.longitude])
+      }
+    }
+    private func areaName(_ place: CLPlacemark) -> String {
+      let city = place.locality ?? place.administrativeArea ?? ""
+      let candidates = [place.subLocality, place.subAdministrativeArea, place.locality].compactMap {
+        $0
+      }.filter { !$0.isEmpty && $0 != city }
+      let district =
+        candidates.first { district in ["区", "县", "旗", "市"].contains { district.hasSuffix($0) } }
+        ?? candidates.first(where: {
+          !$0.hasSuffix("街道") && !$0.hasSuffix("镇") && !$0.hasSuffix("乡")
+        }) ?? ""
+      return [city, district].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    private func select(
+      _ point: CLLocationCoordinate2D, item: MKMapItem? = nil, recenter: Bool = true
+    ) {
+      focused = false
+      search = ""
+      results = []
+      locator.locating = false
+      locator.error = ""
+      locator.point = point
+      let area = item.map { areaName($0.placemark) } ?? ""
+      name = weather ? area : (item?.name ?? area)
+      editingName = false
       value = ""
-      manual = ""
       failed = false
+      manual = ""
+      resolving = name.isEmpty || (weather && !area.contains(" · "))
       query = UUID()
+      if recenter {
+        camera = .region(
+          MKCoordinateRegion(
+            center: point, latitudinalMeters: weather ? 18000 : 1400,
+            longitudinalMeters: weather ? 18000 : 1400))
+      }
+    }
+    private func resolveName() async {
+      guard resolving, let point = locator.point else { return }
+      let id = query
+      defer { if id == query && !Task.isCancelled { resolving = false } }
+      let geocoder = CLGeocoder()
+      do {
+        try await Task.sleep(for: .milliseconds(240))
+        let location = CLLocation(latitude: point.latitude, longitude: point.longitude)
+        let places = try await geocoder.reverseGeocodeLocation(
+          location, preferredLocale: Locale(identifier: "zh_CN"))
+        guard !Task.isCancelled, id == query, !editingName, let place = places.first else { return }
+        let area = areaName(place)
+        let suggestion = weather ? area : (place.name ?? area)
+        if !suggestion.isEmpty { name = suggestion }
+      } catch {}
+    }
+    private func fetchWeather() async {
+      guard weather, let p = locator.point else { return }
+      do {
+        try await Task.sleep(for: .milliseconds(350))
+        let data = try await s.json(
+          "weather",
+          ["lat": (p.latitude * 100).rounded() / 100, "lon": (p.longitude * 100).rounded() / 100])
+        try Task.checkCancellation()
+        value = data["value"] as? String ?? ""
+        failed = value.isEmpty
+      } catch { if !Task.isCancelled { failed = true } }
+    }
+    private func findPlaces() async {
+      results = []
+      searchMessage = ""
+      let term = keyword
+      searching = !term.isEmpty
+      guard !term.isEmpty else { return }
+      defer { if !Task.isCancelled && keyword == term { searching = false } }
+      do {
+        try await Task.sleep(for: .milliseconds(350))
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = term
+        request.resultTypes = [.address, .pointOfInterest]
+        let response = try await MKLocalSearch(request: request).start()
+        guard !Task.isCancelled, keyword == term else { return }
+        results = Array(response.mapItems.prefix(12))
+        if results.isEmpty { searchMessage = "没有找到地点" }
+      } catch {
+        if !Task.isCancelled && keyword == term { searchMessage = "未找到地点，请换个关键词或在地图选点" }
+      }
+    }
+    private var searchBar: some View {
+      HStack(spacing: 10) {
+        HStack(spacing: 8) {
+          Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+          TextField(weather ? "搜索城市、区县" : "搜索地点或地址", text: $search)
+            .focused($focused).textFieldStyle(.plain).submitLabel(.search)
+            .autocorrectionDisabled().onSubmit { focused = false }
+          if searching {
+            ProgressView().controlSize(.small)
+          } else if !search.isEmpty {
+            Button {
+              search = ""
+              focused = false
+            } label: {
+              Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }.accessibilityLabel("清空搜索")
+          }
+        }.padding(.horizontal, 14).frame(height: 46).modifier(GlassBar())
+        Button {
+          focused = false
+          search = ""
+          locator.locate()
+        } label: {
+          Group {
+            if locator.locating {
+              ProgressView()
+            } else {
+              Image(systemName: "location.fill").font(.headline)
+            }
+          }.frame(width: 46, height: 46).modifier(GlassBar())
+        }.buttonStyle(.plain).foregroundStyle(.tint).accessibilityLabel("当前位置").disabled(
+          locator.locating)
+      }
+    }
+    private var matches: some View {
+      ScrollView {
+        LazyVStack(spacing: 0) {
+          if !searchMessage.isEmpty {
+            Text(searchMessage).font(.callout).foregroundStyle(.secondary).padding()
+          }
+          ForEach(results.indices, id: \.self) { i in
+            let item = results[i]
+            Button {
+              select(item.placemark.coordinate, item: item)
+            } label: {
+              HStack {
+                Image(systemName: "mappin.circle.fill").foregroundStyle(.teal).font(.title2)
+                VStack(alignment: .leading, spacing: 3) {
+                  Text(item.name ?? areaName(item.placemark)).lineLimit(1)
+                  Text(item.placemark.title ?? "").font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "arrow.up.left").font(.caption).foregroundStyle(.secondary)
+              }.padding(12).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if i + 1 < results.count { Divider().padding(.leading, 48) }
+          }
+        }
+      }.scrollDismissesKeyboard(.immediately).background(
+        .regularMaterial, in: RoundedRectangle(cornerRadius: 20)
+      ).clipShape(RoundedRectangle(cornerRadius: 20))
+    }
+    private var selectionPanel: some View {
+      VStack(alignment: .leading, spacing: 8) {
+        if !locator.error.isEmpty { Text(locator.error).font(.caption) }
+        if locator.point != nil {
+          HStack {
+            Image(systemName: weather ? "building.2" : "mappin.and.ellipse").foregroundStyle(.tint)
+            TextField(
+              resolving ? "正在识别地点…" : weather ? "城市、区县" : "地点名称",
+              text: Binding(
+                get: { name },
+                set: {
+                  editingName = true
+                  resolving = false
+                  name = String($0.prefix(80))
+                })
+            ).textFieldStyle(.plain).font(.headline)
+            if resolving { ProgressView().controlSize(.small) }
+          }
+          if weather {
+            if failed {
+              HStack {
+                TextField("手动填写天气", text: $manual).textFieldStyle(.plain)
+                Button("重试") {
+                  failed = false
+                  manual = ""
+                  retry = UUID()
+                }
+              }
+            } else if value.isEmpty {
+              ProgressView("获取天气中…").font(.caption)
+            } else {
+              Text(value).font(.subheadline.weight(.medium)).fixedSize(
+                horizontal: false, vertical: true)
+              if let url = URL(string: "https://open-meteo.com/") {
+                Link("Open-Meteo ↗", destination: url).font(.caption2)
+              }
+            }
+          }
+        }
+      }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(
+        .regularMaterial, in: RoundedRectangle(cornerRadius: 20))
     }
     var body: some View {
       MapReader { proxy in
         Map(position: $camera, interactionModes: [.pan, .zoom]) {
-          if let point = locator.point { Marker(title, coordinate: point).tint(.teal) }
-        }.onTapGesture { location in
-          if let point = proxy.convert(location, from: .local) {
-            locator.locating = false
-            locator.error = ""
-            locator.point = point
-            refresh()
+          if let p = locator.point { Marker(title, coordinate: p).tint(.teal) }
+        }.onTapGesture { position in
+          if let p = proxy.convert(position, from: .local) {
+            select(p, recenter: false)
           }
         }
-      }.frame(height: 240).clipShape(RoundedRectangle(cornerRadius: 14))
-      Button {
-        locator.locate()
-      } label: {
-        Label(locator.locating ? "定位中…" : "当前位置", systemImage: "location.fill")
-      }.disabled(locator.locating)
-        .onChange(of: locator.fixID) { _, _ in
-          refresh()
-          if let p = locator.point {
-            camera = .region(
-              MKCoordinateRegion(center: p, latitudinalMeters: 1400, longitudinalMeters: 1400))
+      }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+          VStack(spacing: 8) {
+            searchBar
+            if !keyword.isEmpty && (!results.isEmpty || !searchMessage.isEmpty) {
+              matches
+            } else {
+              Spacer(minLength: 0)
+              if keyword.isEmpty && (locator.point != nil || !locator.error.isEmpty) {
+                selectionPanel.padding(.bottom, 24)
+              }
+            }
+          }.padding(.horizontal, 12).padding(.top, 8)
+        }
+        .toolbar {
+          ToolbarItem(placement: .confirmationAction) {
+            Button("发送", systemImage: "paperplane.fill", action: sendPoint).disabled(!canSend)
           }
         }
-      if !locator.error.isEmpty { Text(locator.error).foregroundStyle(.secondary) }
-      if locator.point == nil { Text("轻点地图选点").font(.caption).foregroundStyle(.secondary) }
-      TextField("地点名称（选填）", text: $name)
-      if let point = locator.point {
-        if weather {
-          if failed {
-            TextField("手动填写天气", text: $manual)
-            Button("重新获取天气") { refresh() }
-          } else if value.isEmpty {
-            ProgressView("获取天气中…")
-          } else {
-            WeatherPanel(title: title, value: value, forecast: true)
-          }
-        }
-        Button("发送") {
-          if weather {
-            post(
-              "weather", ["title": title, "value": failed ? manual : value, "forecast": !failed])
-          } else {
-            post("location", ["title": title, "lat": point.latitude, "lon": point.longitude])
-          }
-        }.disabled(
-          locator.locating
-            || (weather && value.isEmpty
-              && manual.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        )
-        .task(id: query) {
-          guard weather else { return }
-          do {
-            try await Task.sleep(for: .milliseconds(350))
-            let data = try await s.json(
-              "weather",
-              [
-                "lat": (point.latitude * 100).rounded() / 100,
-                "lon": (point.longitude * 100).rounded() / 100,
-              ])
-            try Task.checkCancellation()
-            value = data["value"] as? String ?? ""
-            failed = value.isEmpty
-          } catch { if !Task.isCancelled { failed = true } }
-        }
-      }
+        .onChange(of: locator.fixID) { _, _ in if let p = locator.point { select(p) } }
+        .task(id: keyword) { await findPlaces() }
+        .task(id: query) { await resolveName() }
+        .task(id: [query, retry]) { await fetchWeather() }
     }
   }
 
+#endif
+
+#if os(iOS)
+  struct WidgetTray: View {
+    let send: ([String: Any]) -> Void
+    private let tools: [(String, String, Color)] = [
+      ("位置", "map.fill", .green), ("天气", "cloud.sun.fill", .blue), ("倒计时", "timer", .orange),
+      ("共享待办", "checklist", .indigo),
+    ]
+    var body: some View {
+      ScrollView {
+        LazyVGrid(
+          columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2), spacing: 12
+        ) {
+          ForEach(tools.indices, id: \.self) { i in
+            let item = tools[i]
+            NavigationLink {
+              CreateWidget(title: item.0, send: send).navigationTitle(item.0)
+                .navigationBarTitleDisplayMode(.inline)
+            } label: {
+              VStack(spacing: 10) {
+                Image(systemName: item.1).font(.title2).foregroundStyle(item.2).frame(
+                  width: 46, height: 46
+                ).background(item.2.opacity(0.13), in: Circle())
+                Text(item.0).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+              }.frame(maxWidth: .infinity, minHeight: 100).background(
+                .thinMaterial, in: RoundedRectangle(cornerRadius: 22))
+            }.buttonStyle(.plain)
+          }
+        }.padding()
+      }
+    }
+  }
+  private struct SharedContactCard: View {
+    @Environment(Session.self) var s
+    let w: ChatWidget
+    var body: some View {
+      let id = w.uid ?? 0
+      let p =
+        id == s.me.uid
+        ? s.me : s.snapshot?.people.first { $0.uid == id } ?? Person(uid: id, nick: w.title ?? "好友")
+      VStack(alignment: .leading, spacing: 12) {
+        HStack(spacing: 12) {
+          Avatar(p: p, size: 52)
+          VStack(alignment: .leading, spacing: 4) {
+            Text(p.nick).font(.headline).lineLimit(1)
+            Text(p.name.isEmpty ? "UID " + String(id) : "@" + p.name).font(.subheadline)
+              .foregroundStyle(.secondary).lineLimit(1)
+          }
+          Spacer(minLength: 0)
+        }
+        if !p.bio.isEmpty { Text(p.bio).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+        Divider()
+        HStack {
+          Label("好友名片", systemImage: "person.crop.rectangle").foregroundStyle(.tint)
+          Spacer()
+          Image(systemName: "chevron.right").foregroundStyle(.secondary)
+        }.font(.caption.weight(.medium))
+      }.padding(14).frame(maxWidth: 260, alignment: .leading).background(
+        LinearGradient(
+          colors: [Color.teal.opacity(0.16), .clear], startPoint: .topLeading,
+          endPoint: .bottomTrailing)
+      ).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 21)).clipShape(
+        RoundedRectangle(cornerRadius: 21)
+      ).contentShape(Rectangle())
+    }
+  }
 #endif

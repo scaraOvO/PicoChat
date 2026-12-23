@@ -42,8 +42,6 @@ struct ProAccount: View {
   @State var old = ""
   @State var newPass = ""
   @State var list: [DeviceList.Device] = []
-  @State var stars: [Message] = []
-  @State var jobs: [JobList.Job] = []
   var body: some View {
     Section("通知") {
       Button {
@@ -64,52 +62,7 @@ struct ProAccount: View {
         Label("开启通知", systemImage: "bell")
       }
     }
-    Section("消息管理") {
-      NavigationLink {
-        List(stars) { m in
-          VStack(alignment: .leading) {
-            Text(m.text)
-            if let media = m.file, let room = m.room { MediaView(media: media, room: room) }
-            Button("取消收藏") {
-              s.run {
-                try await s.modify("message", ["cmd": "star", "mid": m.id, "room": m.room ?? ""])
-                stars.removeAll { $0.id == m.id }
-              }
-            }
-          }
-        }.navigationTitle("收藏").task {
-          s.run {
-            stars = try JSONDecoder().decode(History.self, from: await s.call("favorites")).rows
-          }
-        }
-      } label: {
-        Label("收藏", systemImage: "star")
-      }
-      NavigationLink {
-        List(jobs) { j in
-          VStack(alignment: .leading) {
-            Text(j.msg.text)
-            if let due = j.due {
-              Text(Date(timeIntervalSince1970: due / 1000), format: .dateTime).font(.caption)
-            } else {
-              Text("发送失败")
-            }
-            Button("取消") {
-              s.run {
-                try await s.modify("cancel", ["id": j.id])
-                jobs.removeAll { $0.id == j.id }
-              }
-            }
-          }
-        }.navigationTitle("待发送").task {
-          s.run {
-            jobs = try JSONDecoder().decode(JobList.self, from: await s.call("scheduled")).jobs
-          }
-        }
-      } label: {
-        Label("待发送", systemImage: "clock")
-      }
-    }
+    Section("消息管理") { MessageLibrary() }
     Section("账号与安全") {
       NavigationLink {
         List(list) { d in
@@ -422,7 +375,6 @@ struct ChatOptions: View {
       v.delegate = v
       v.font = .preferredFont(forTextStyle: .body)
       v.adjustsFontForContentSizeCategory = true
-      v.adjustsFontForContentSizeCategory = true
       v.backgroundColor = .clear
       v.textContainerInset = .init(top: 7, left: 5, bottom: 7, right: 5)
       return v
@@ -535,7 +487,8 @@ struct ChatBubble: View {
     guard m.box == nil, m.burn != true else { return false }
     let mime = m.file?.mime ?? ""
     return mime.hasPrefix("image/") || mime.hasPrefix("video/") || m.links?.isEmpty == false
-      || emojiOnly || m.widget?.kind == "weather" || m.widget?.kind == "location"
+      || emojiOnly || m.widget?.kind == "contact" || m.widget?.kind == "weather"
+      || m.widget?.kind == "location"
   }
   var receipt: String {
     let others = r.members.filter { $0 != s.me.uid }
@@ -609,7 +562,17 @@ struct ChatBubble: View {
             } else if m.links?.first?.only != true && m.spoiler == nil && m.widget == nil
               && !(bare && m.file != nil && m.text == "📎 " + (m.file?.name ?? ""))
             {
-              Text(m.text).font(emojiOnly ? .largeTitle : .body)
+              if emojiOnly && m.text.count <= 4
+                && m.text.allSatisfy({ UIImage(named: emojiKey($0)) != nil })
+              {
+                HStack(spacing: 3) {
+                  ForEach(Array(m.text.enumerated()), id: \.offset) { _, symbol in
+                    Image(emojiKey(symbol)).resizable().scaledToFit().frame(width: 42, height: 42)
+                  }
+                }.accessibilityElement(children: .ignore).accessibilityLabel(m.text)
+              } else {
+                Text(m.text).font(emojiOnly ? .largeTitle : .body)
+              }
             }
           #else
             if m.links?.first?.only != true { Text(m.text) }
@@ -642,7 +605,18 @@ struct ChatBubble: View {
             Text("@你").foregroundStyle(.orange)
           }
           Text(Date(timeIntervalSince1970: (m.time ?? 0) / 1000), style: .time)
-          if mine { Text(receipt) }
+          if mine {
+            #if os(iOS)
+              Image(
+                systemName: receipt == "已读"
+                  ? "checkmark.circle.fill" : receipt == "已送达" ? "checkmark.circle" : "checkmark"
+              )
+              .foregroundStyle(receipt == "已读" ? Color.accentColor : Color.secondary)
+              .accessibilityLabel(receipt)
+            #else
+              Text(receipt)
+            #endif
+          }
         }.font(.caption2).foregroundStyle(.secondary)
       }.padding(bare ? 0 : 11).modifier(
         MessageGlass(outgoing: mine, bare: bare, backdrop: r.pref?.background)
@@ -730,26 +704,61 @@ private struct MessageCard: View {
       url.host == item.host, url.user == nil, url.password == nil
     {
       Link(destination: url) {
-        HStack(spacing: 10) {
-          VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 4) {
-              Image(systemName: "globe")
-              Text(item.host).lineLimit(1).truncationMode(.middle)
-              Image(systemName: "arrow.up.right")
-            }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            Text(card?.title?.isEmpty == false ? card?.title ?? item.url : item.url)
-              .font(.subheadline.weight(.semibold)).lineLimit(2)
-            if let detail = card?.description, !detail.isEmpty, detail != card?.title {
-              Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        #if os(iOS)
+          VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+              Image(systemName: "link").font(.caption.bold())
+              Text(item.host).font(.caption.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+              Spacer(minLength: 4)
+              Image(systemName: "arrow.up.right").font(.caption.bold())
+            }.foregroundStyle(.tint)
+            HStack(spacing: 12) {
+              VStack(alignment: .leading, spacing: 5) {
+                Text(card?.title?.isEmpty == false ? card?.title ?? item.url : item.url).font(
+                  .subheadline.weight(.semibold)
+                ).lineLimit(3).truncationMode(.middle)
+                if let detail = card?.description, !detail.isEmpty, detail != card?.title {
+                  Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+              }.frame(maxWidth: .infinity, alignment: .leading)
+              if let bytes = card?.thumbnail {
+                nativeImage(bytes).resizable().scaledToFill().frame(width: 76, height: 76)
+                  .clipShape(RoundedRectangle(cornerRadius: 14))
+              } else {
+                Image(systemName: "globe").font(.title2).foregroundStyle(.tint).frame(
+                  width: 50, height: 50
+                ).background(Color.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+              }
             }
-          }.frame(maxWidth: .infinity, alignment: .leading)
-          if let bytes = card?.thumbnail {
-            nativeImage(bytes).resizable().scaledToFill().frame(width: 66, height: 66)
-              .clipShape(RoundedRectangle(cornerRadius: 9))
-          }
-        }.padding(10).frame(maxWidth: 300, alignment: .leading)
-          .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 12))
-          .contentShape(Rectangle())
+          }.padding(14).frame(maxWidth: 300, alignment: .leading).background(
+            .regularMaterial, in: RoundedRectangle(cornerRadius: 20)
+          ).overlay(RoundedRectangle(cornerRadius: 20).stroke(.quaternary, lineWidth: 0.6))
+            .contentShape(Rectangle()).contextMenu {
+              Button("复制链接", systemImage: "doc.on.doc") { copyText(item.url) }
+              ShareLink(item: url)
+            }
+        #else
+          HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+              HStack(spacing: 4) {
+                Image(systemName: "globe")
+                Text(item.host).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "arrow.up.right")
+              }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
+              Text(card?.title?.isEmpty == false ? card?.title ?? item.url : item.url)
+                .font(.subheadline.weight(.semibold)).lineLimit(2)
+              if let detail = card?.description, !detail.isEmpty, detail != card?.title {
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+              }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if let bytes = card?.thumbnail {
+              nativeImage(bytes).resizable().scaledToFill().frame(width: 66, height: 66)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+            }
+          }.padding(10).frame(maxWidth: 300, alignment: .leading)
+            .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+        #endif
       }.buttonStyle(.plain).help(item.url)
         .task(id: mid) {
           guard card == nil else { return }
@@ -762,5 +771,60 @@ private struct MessageCard: View {
     } else {
       Text(item.url)
     }
+  }
+}
+
+struct MessageLibrary: View {
+  @Environment(Session.self) var s
+  @State var stars: [Message] = []
+  @State var jobs: [JobList.Job] = []
+  var body: some View {
+    NavigationLink {
+      List(stars) { m in
+        VStack(alignment: .leading) {
+          Text(m.text)
+          if let media = m.file, let room = m.room { MediaView(media: media, room: room) }
+          Button("取消收藏") {
+            s.run {
+              try await s.modify("message", ["cmd": "star", "mid": m.id, "room": m.room ?? ""])
+              stars.removeAll { $0.id == m.id }
+            }
+          }
+        }
+      }.overlay { if stars.isEmpty { ContentUnavailableView("暂无收藏", systemImage: "star") } }
+        .navigationTitle("收藏").task {
+          s.run {
+            stars = try JSONDecoder().decode(History.self, from: await s.call("favorites")).rows
+          }
+        }
+    } label: {
+      Label("收藏", systemImage: "star")
+    }
+    NavigationLink {
+      List(jobs) { j in
+        VStack(alignment: .leading) {
+          Text(j.msg.text)
+          if let due = j.due {
+            Text(Date(timeIntervalSince1970: due / 1000), format: .dateTime).font(.caption)
+          } else {
+            Text("发送失败")
+          }
+          Button("取消") {
+            s.run {
+              try await s.modify("cancel", ["id": j.id])
+              jobs.removeAll { $0.id == j.id }
+            }
+          }
+        }
+      }.overlay { if jobs.isEmpty { ContentUnavailableView("暂无待发送消息", systemImage: "clock") } }
+        .navigationTitle("待发送").task {
+          s.run {
+            jobs = try JSONDecoder().decode(JobList.self, from: await s.call("scheduled")).jobs
+          }
+        }
+    } label: {
+      Label("待发送", systemImage: "clock")
+    }
+
   }
 }
