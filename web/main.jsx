@@ -1,3 +1,4 @@
+import { Preferences } from "./preferences.jsx";
 import {
   Pin as PinMark,
   BellOff as SilentMark,
@@ -905,6 +906,175 @@ function App() {
           fallback={group ? <Users /> : Array.from(u.nick || u.name || "?")[0]}
         />
       </span>
+    );
+  }
+  function personalSettings() {
+    const typewriter = (
+      <input
+        type="checkbox"
+        checked={me.typewriter !== false}
+        onChange={(e) =>
+          act("typewriter", { enabled: e.target.checked }, "", false)
+        }
+      />
+    );
+    const notify = () =>
+      run(async () =>
+        toast(
+          (await Notification.requestPermission()) === "granted"
+            ? "通知已开启"
+            : "未获通知权限",
+        ),
+      );
+    const toggleHidden = () => {
+      reveal(!hidden);
+      contacts(false);
+      open("");
+    };
+    const onSave = form(async (d) => {
+      const f = d.avatar;
+      if (f.size > 2097152) throw Error("头像不能超过 2 MB");
+      const avatar = f.size
+        ? await new Promise((ok, fail) => {
+            const reader = new FileReader();
+            reader.onload = () => ok(reader.result.split(",")[1]);
+            reader.onerror = fail;
+            reader.readAsDataURL(f);
+          })
+        : "";
+      await act(
+        "profile",
+        { ...d, avatar, invisible: !!d.invisible },
+        "资料已更新",
+      );
+    });
+    const archive = (
+      <div className="line">
+        <button
+          onClick={() =>
+            run(async () => {
+              const a = document.createElement("a");
+              a.href = URL.createObjectURL(
+                new Blob([JSON.stringify(await api("export"))], {
+                  type: "application/json",
+                }),
+              );
+              a.download = "PicoChat-" + me.uid + ".json";
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+            })
+          }
+        >
+          <Download />
+          导出
+        </button>
+        <label className="link">
+          <Upload size={17} /> 导入
+          <input
+            hidden
+            type="file"
+            accept=".json"
+            onChange={(e) =>
+              run(async () => {
+                if (!e.target.files[0]) return;
+                const v = await api(
+                  "import",
+                  JSON.parse(await e.target.files[0].text()),
+                );
+                toast("已恢复 " + v.count + " 条消息");
+                await sync();
+              })
+            }
+          />
+        </label>
+      </div>
+    );
+    const logout = (
+      <button
+        className="danger"
+        onClick={() =>
+          run(async () => {
+            await api("logout");
+            localStorage.removeItem(tok);
+            location.reload();
+          })
+        }
+      >
+        <LogOut />
+        退出登录
+      </button>
+    );
+    if (!windowsClient)
+      return (
+        <Preferences
+          {...{
+            me,
+            avatar,
+            visit,
+            toast,
+            open,
+            more,
+            onSave,
+            typewriter,
+            notify,
+            hidden,
+            toggleHidden,
+            archive,
+            logout,
+          }}
+        />
+      );
+    return (
+      <>
+        <Appearance open={open} />
+        <button className="link" onClick={() => open("应用锁")}>
+          应用锁
+        </button>
+        <div className="actions">
+          <label>{typewriter} 打字机</label>
+          <button onClick={notify}>通知</button>
+          <button onClick={() => more("devices", "登录设备")}>登录设备</button>
+          <a href="/status" target="_blank" rel="noreferrer">
+            服务状态
+          </a>
+          <button onClick={() => open("修改密码")}>修改密码</button>
+          <button onClick={() => more("favorites", "收藏")}>收藏</button>
+          <button onClick={() => more("scheduled", "待发送")}>待发送</button>
+          <button onClick={toggleHidden}>
+            {hidden ? "恢复列表" : "显示隐藏会话"}
+          </button>
+        </div>
+        <button className="line" onClick={() => visit(me.uid)}>
+          {who(me)} 主页 · 好友码
+        </button>
+        <p>{me.email}</p>
+        <form onSubmit={onSave}>
+          <label>
+            头像
+            <input type="file" name="avatar" accept="image/jpeg,image/png" />
+          </label>
+          <label>
+            昵称
+            <input name="nick" required defaultValue={me.nick} />
+          </label>
+          <label>
+            签名
+            <input name="bio" defaultValue={me.bio} />
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              name="invisible"
+              defaultChecked={me.invisible}
+            />{" "}
+            隐身
+          </label>
+          <button className="primary" aria-label="保存资料">
+            <Check />
+          </button>
+        </form>
+        {archive} {logout}{" "}
+      </>
     );
   }
   function avatarActions(uid, header = false) {
@@ -1832,7 +2002,13 @@ function App() {
           }}
         >
           <div
-            className={modal === "消息" ? "modal message-menu" : "modal"}
+            className={
+              modal === "消息"
+                ? "modal message-menu"
+                : modal === "个人设置" && !windowsClient
+                  ? "modal preferences"
+                  : "modal"
+            }
             ref={menu}
             role={modal === "消息" ? "group" : undefined}
             aria-label={modal === "消息" ? "消息操作菜单" : undefined}
@@ -2423,66 +2599,7 @@ function App() {
                 </button>
               </center>
             )}
-            {modal === "个人设置" && (
-              <>
-                <Appearance open={open} />
-                <button className="link" onClick={() => open("应用锁")}>
-                  应用锁
-                </button>
-                <div className="actions">
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={me.typewriter !== false}
-                      onChange={(e) =>
-                        act(
-                          "typewriter",
-                          { enabled: e.target.checked },
-                          "",
-                          false,
-                        )
-                      }
-                    />{" "}
-                    打字机
-                  </label>
-                  <button
-                    onClick={() =>
-                      run(async () =>
-                        toast(
-                          (await Notification.requestPermission()) === "granted"
-                            ? "通知已开启"
-                            : "未获通知权限",
-                        ),
-                      )
-                    }
-                  >
-                    通知
-                  </button>
-                  <button onClick={() => more("devices", "登录设备")}>
-                    登录设备
-                  </button>
-                  <a href="/status" target="_blank" rel="noreferrer">
-                    服务状态
-                  </a>
-                  <button onClick={() => open("修改密码")}>修改密码</button>
-                  <button onClick={() => more("favorites", "收藏")}>
-                    收藏
-                  </button>
-                  <button onClick={() => more("scheduled", "待发送")}>
-                    待发送
-                  </button>
-                  <button
-                    onClick={() => {
-                      reveal(!hidden);
-                      contacts(false);
-                      open("");
-                    }}
-                  >
-                    {hidden ? "恢复列表" : "显示隐藏会话"}
-                  </button>
-                </div>
-              </>
-            )}
+            {modal === "个人设置" && personalSettings()}
             {modal === "登录设备" &&
               tools.devices?.map((x) => (
                 <div className="line" key={x.id}>
@@ -2680,112 +2797,6 @@ function App() {
                   onClick={() => manage(!r.title || owner ? "delete" : "leave")}
                 >
                   {!r.title ? "删除好友" : owner ? "解散群聊" : "退出群聊"}
-                </button>
-              </>
-            )}
-            {modal === "个人设置" && (
-              <>
-                <button className="line" onClick={() => visit(me.uid)}>
-                  {who(me)} 主页 · 好友码
-                </button>
-                <p>{me.email}</p>
-                <form
-                  onSubmit={form(async (d) => {
-                    const f = d.avatar;
-                    if (f.size > 2097152) throw Error("头像不能超过 2 MB");
-                    const avatar = f.size
-                      ? await new Promise((ok, fail) => {
-                          const reader = new FileReader();
-                          reader.onload = () => ok(reader.result.split(",")[1]);
-                          reader.onerror = fail;
-                          reader.readAsDataURL(f);
-                        })
-                      : "";
-                    await act(
-                      "profile",
-                      { ...d, avatar, invisible: !!d.invisible },
-                      "资料已更新",
-                    );
-                  })}
-                >
-                  <label>
-                    头像
-                    <input
-                      type="file"
-                      name="avatar"
-                      accept="image/jpeg,image/png"
-                    />
-                  </label>
-                  <label>
-                    昵称
-                    <input name="nick" required defaultValue={me.nick} />
-                  </label>
-                  <label>
-                    签名
-                    <input name="bio" defaultValue={me.bio} />
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      name="invisible"
-                      defaultChecked={me.invisible}
-                    />{" "}
-                    隐身
-                  </label>
-                  <button className="primary" aria-label="保存资料">
-                    <Check />
-                  </button>
-                </form>
-                <div className="line">
-                  <button
-                    onClick={() =>
-                      run(async () => {
-                        const a = document.createElement("a");
-                        a.href = URL.createObjectURL(
-                          new Blob([JSON.stringify(await api("export"))], {
-                            type: "application/json",
-                          }),
-                        );
-                        a.download = "PicoChat-" + me.uid + ".json";
-                        a.click();
-                        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-                      })
-                    }
-                  >
-                    <Download />
-                    导出
-                  </button>
-                  <label className="link">
-                    <Upload size={17} /> 导入
-                    <input
-                      hidden
-                      type="file"
-                      accept=".json"
-                      onChange={(e) =>
-                        run(async () => {
-                          const v = await api(
-                            "import",
-                            JSON.parse(await e.target.files[0].text()),
-                          );
-                          toast("已恢复 " + v.count + " 条消息");
-                          await sync();
-                        })
-                      }
-                    />
-                  </label>
-                </div>
-                <button
-                  className="danger"
-                  onClick={() =>
-                    run(async () => {
-                      await api("logout");
-                      localStorage.removeItem(tok);
-                      location.reload();
-                    })
-                  }
-                >
-                  <LogOut />
-                  退出登录
                 </button>
               </>
             )}

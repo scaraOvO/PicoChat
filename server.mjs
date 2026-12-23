@@ -1,3 +1,4 @@
+import { metrics } from "./metrics.mjs";
 import { changed, history } from "./social.mjs";
 import { linksFor, preview } from "./preview.mjs";
 import { features } from "./features.mjs";
@@ -159,7 +160,7 @@ app.get("/api/status", async (req, res) => {
     snapshot = checkServices();
   }
   const result = await snapshot;
-  res.status(result.ok ? 200 : 503).json(result);
+  res.status(result.ok ? 200 : 503).json({ ...result, server: metrics() });
 });
 app.get("/health", async (req, res) => {
   await db.command({ ping: 1 });
