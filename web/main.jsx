@@ -40,8 +40,8 @@ import {
   Check,
 } from "lucide-react";
 import "./style.css";
-if (new URLSearchParams(location.search).has("windows"))
-  document.body.className = "win";
+const windowsClient = new URLSearchParams(location.search).has("windows");
+if (windowsClient) document.body.className = "win";
 function Logo() {
   return (
     <strong className="logo">
@@ -420,7 +420,11 @@ function App() {
   const [files, stage] = state([]),
     [dragging, drag] = state(false);
   const photoTimer = useRef();
-  effect(() => () => clearTimeout(photoTimer.current), []);
+  function cancelAvatarVisit() {
+    clearTimeout(photoTimer.current);
+    photoTimer.current = undefined;
+  }
+  effect(() => cancelAvatarVisit, []);
   function chooseFiles(list) {
     const files = Array.from(list);
     if (!files.length) return;
@@ -484,9 +488,12 @@ function App() {
     [emoji, pick] = state(false);
   const cursor = useRef(),
     [home, showHome] = state(null);
-  function visit(uid) {
+  function visit(uid, pending) {
     run(async () => {
-      showHome(uid === s.me.uid ? s.me : await api("find", { q: String(uid) }));
+      const profile =
+        uid === s.me.uid ? s.me : await api("find", { q: String(uid) });
+      if (pending !== undefined && pending !== photoTimer.current) return;
+      showHome(profile);
       open("个人主页");
     });
   }
@@ -900,6 +907,53 @@ function App() {
       </span>
     );
   }
+  function avatarActions(uid, header = false) {
+    if (windowsClient) {
+      if (!header) return { onClick: () => visit(uid) };
+      return {
+        onClick() {
+          photoTimer.current = setTimeout(() => visit(uid), 300);
+        },
+        onDoubleClick() {
+          cancelAvatarVisit();
+          sendData({ room: rid, pat: uid });
+        },
+      };
+    }
+    return {
+      title: "单击查看资料，双击拍一拍",
+      onPointerDown: cancelAvatarVisit,
+      onClick(e) {
+        // A browser double-click emits two clicks before dblclick.
+        cancelAvatarVisit();
+        if (e.detail === 0) return visit(uid);
+        if (e.detail > 1) return;
+        const pending = setTimeout(() => visit(uid, pending), 400);
+        photoTimer.current = pending;
+      },
+      onDoubleClick(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelAvatarVisit();
+        sendData({ room: rid, pat: uid });
+      },
+    };
+  }
+  function typingAvatar(uid) {
+    const face = avatar(user(uid));
+    return windowsClient ? (
+      face
+    ) : (
+      <button
+        type="button"
+        className="typing-photo"
+        aria-label={label(uid) + " 的个人主页"}
+        {...avatarActions(uid)}
+      >
+        {face}
+      </button>
+    );
+  }
   function who(u) {
     return (
       <>
@@ -942,7 +996,7 @@ function App() {
     }
     follow.current = true;
     setAway(false);
-    clearTimeout(photoTimer.current);
+    cancelAvatarVisit();
     drag(false);
     typing("");
     privacy(false);
@@ -1303,18 +1357,17 @@ function App() {
             <header>
               {btn(ChevronLeft, "返回", () => go(""))}
               <span
-                className={shake ? "shake" : ""}
-                onClick={() => {
-                  if (!r.title)
-                    photoTimer.current = setTimeout(
-                      () => visit(peer(r).uid),
-                      300,
-                    );
-                }}
-                onDoubleClick={() => {
-                  clearTimeout(photoTimer.current);
-                  if (!r.title) sendData({ room: rid, pat: peer(r).uid });
-                }}
+                className={
+                  shake &&
+                  (windowsClient || (!r.title && shake === peer(r).uid))
+                    ? "shake"
+                    : ""
+                }
+                {...(!r.title
+                  ? avatarActions(peer(r).uid, true)
+                  : windowsClient
+                    ? {}
+                    : { title: "群资料", onClick: () => open("会话设置") })}
               >
                 {r.avatar ? (
                   <span className="avatar">
@@ -1466,7 +1519,7 @@ function App() {
                               (shake === m.from ? " shake" : "")
                             }
                             aria-label={name(sender) + " 的个人主页"}
-                            onClick={() => visit(m.from)}
+                            {...avatarActions(m.from)}
                           >
                             {avatar(sender)}
                           </button>
@@ -1497,10 +1550,11 @@ function App() {
                           {r.title && !joined && !notice && (
                             <strong
                               className={shake === m.from ? "shake" : ""}
-                              onClick={() => {
-                                if (m.from !== me.uid)
-                                  sendData({ room: rid, pat: m.from });
-                              }}
+                              onClick={
+                                windowsClient && m.from !== me.uid
+                                  ? () => sendData({ room: rid, pat: m.from })
+                                  : undefined
+                              }
                             >
                               {label(m.from)}
                             </strong>
@@ -1666,7 +1720,7 @@ function App() {
                 !r.title &&
                 active.map((v) => (
                   <div key={v.uid} className="live-dock">
-                    {avatar(user(v.uid))}
+                    {typingAvatar(v.uid)}
                     <div className="bubble preview">
                       <LiveText v={v} />
                       {text.trim() && !secret && !v.committed && (
@@ -1684,7 +1738,7 @@ function App() {
                 <small className="typing">
                   {active.slice(0, 3).map((v) => (
                     <React.Fragment key={v.uid}>
-                      {avatar(user(v.uid))}
+                      {typingAvatar(v.uid)}
                     </React.Fragment>
                   ))}{" "}
                   正在输入…

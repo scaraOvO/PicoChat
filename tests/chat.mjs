@@ -178,6 +178,58 @@ try {
         throw Error("Conversation shifted or flashed during switch " + who);
     }
   }
+  let pats = 0,
+    lookups = 0;
+  a.on("request", (req) => {
+    if (req.url().endsWith("/api/send") && req.postDataJSON().pat) pats++;
+    if (req.url().endsWith("/api/find")) lookups++;
+  });
+  async function checkAvatar(face) {
+    const before = pats;
+    await face.click();
+    await a.locator(".home h2").filter({ hasText: "小桃" }).waitFor();
+    await a.keyboard.press("Escape");
+    await a.locator(".home").waitFor({ state: "hidden" });
+    if (pats !== before) throw Error("Single click sent pat");
+    const priorLookups = lookups;
+    const notices = b
+      .locator(".stream .pat-notice")
+      .filter({ hasText: "小贺 拍了拍 小桃" });
+    const count = await notices.count();
+    await face.dblclick();
+    await notices.nth(count).waitFor();
+    await a.waitForTimeout(700);
+    if (
+      pats !== before + 1 ||
+      lookups !== priorLookups ||
+      (await a.locator(".home").count())
+    )
+      throw Error("Double click should only pat once");
+  }
+  for (const group of [true, false]) {
+    if (!group) {
+      await a
+        .locator("aside .thread b")
+        .filter({ hasText: "小桃" })
+        .first()
+        .click();
+      await b
+        .locator("aside .thread b")
+        .filter({ hasText: "小贺" })
+        .first()
+        .click();
+    }
+    await b.locator("footer input").fill("头像操作测试");
+    await b.getByTitle("发送", { exact: true }).click();
+    const row = a.locator(".message-row").filter({ hasText: "头像操作测试" });
+    await row.waitFor();
+    if (group) {
+      await row.locator("strong").click();
+      if (pats) throw Error("Nickname click sent pat");
+    }
+    await checkAvatar(row.locator(".sender-photo"));
+    if (!group) await checkAvatar(a.locator(".chat header .avatar").first());
+  }
   console.log("Browser chat OK");
 } finally {
   await browser.close();

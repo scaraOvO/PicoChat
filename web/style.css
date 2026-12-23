@@ -1572,3 +1572,14 @@ footer {
 .stream .bubble:not(.arrival) {
   animation: none;
 }
+body:not(.win) :is(.sender-photo, .chat header > span[title], .typing-photo) {
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+}
+.typing-photo {
+  display: inline-flex;
+  vertical-align: middle;
+  border-radius: 50%;
+  padding: 0;
+}
