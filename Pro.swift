@@ -463,6 +463,22 @@ struct Cursor: View {
     }
   }
 }
+#if os(iOS)
+  extension View {
+    // A separate preview host does not reliably inherit the chat's Session.
+    // Lift the displayed image directly, including its current loading or failure state.
+    @ViewBuilder fileprivate func messageMenu<Items: View, Preview: View>(
+      useSnapshot: Bool, @ViewBuilder items: () -> Items, @ViewBuilder preview: () -> Preview
+    ) -> some View {
+      if useSnapshot {
+        contextMenu(menuItems: items)
+      } else {
+        contextMenu(menuItems: items, preview: preview)
+      }
+    }
+  }
+#endif
+
 struct ChatBubble: View {
   @State private var showing = false
   @State private var editing = false
@@ -647,14 +663,11 @@ struct ChatBubble: View {
         if m.burn != true && m.recalled != true { action("react", ["emoji": "👍"]) }
       }
       #if os(iOS)
-        .contextMenu {
+        .messageMenu(useSnapshot: m.box == nil && m.file?.mime.hasPrefix("image/") == true) {
           menu
         } preview: {
           VStack(alignment: .leading, spacing: 8) {
             Text(s.label(s.user(m.from))).font(.caption.bold()).foregroundStyle(.secondary)
-            if let file = m.file, m.box == nil, file.mime.hasPrefix("image/") {
-              MediaView(media: file, room: r.id)
-            }
             Text(m.text).lineLimit(10)
           }.padding(18).frame(maxWidth: 320, alignment: .leading).modifier(
             MessageGlass(outgoing: mine, backdrop: r.pref?.background)
