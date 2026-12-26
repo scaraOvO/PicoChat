@@ -9,6 +9,9 @@ struct PendingMessage: Identifiable {
   var failed = false
 }
 struct Chat: View {
+  #if os(iOS)
+    @Environment(\.picoTint) private var accent
+  #endif
   @Environment(Session.self) var s
   @Environment(\.scenePhase) var phase
   let r: Room
@@ -101,7 +104,7 @@ struct Chat: View {
           ).ignoresSafeArea().allowsHitTesting(false)
         } else if r.pref?.background?.isEmpty != false {
           LinearGradient(
-            colors: [Color.teal.opacity(0.055), Color(uiColor: .systemGroupedBackground)],
+            colors: [accent.opacity(0.095), Color(uiColor: .systemGroupedBackground)],
             startPoint: .topLeading, endPoint: .bottomTrailing
           ).ignoresSafeArea()
         }
@@ -297,16 +300,19 @@ struct Chat: View {
                 #if os(iOS)
                   if let stamp = m.time {
                     let day = Date(timeIntervalSince1970: stamp / 1000)
-                    if i == 0
+                    let last = i == 0 ? 0 : list[i - 1].time ?? 0
+                    let changed =
+                      i == 0
                       || !Calendar.current.isDate(
-                        day,
-                        inSameDayAs: Date(timeIntervalSince1970: (list[i - 1].time ?? 0) / 1000))
-                    {
-                      Text(
+                        day, inSameDayAs: Date(timeIntervalSince1970: last / 1000))
+                    if changed || stamp - last >= 300000 {
+                      let prefix =
                         Calendar.current.isDateInToday(day)
-                          ? "今天"
-                          : Calendar.current.isDateInYesterday(day)
-                            ? "昨天" : day.formatted(date: .abbreviated, time: .omitted)
+                        ? ""
+                        : Calendar.current.isDateInYesterday(day)
+                          ? "昨天 " : day.formatted(date: .abbreviated, time: .omitted) + " "
+                      Text(
+                        (changed ? prefix : "") + day.formatted(date: .omitted, time: .shortened)
                       )
                       .font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(
                         .horizontal, 12
@@ -620,7 +626,12 @@ struct Chat: View {
         #endif
       }
     }.padding(.horizontal, 14).padding(.vertical, 8)
-      .modifier(MessageGlass(radius: 25)).padding(12)
+      #if os(iOS)
+        .modifier(MessageGlass(radius: 28)).frame(maxWidth: 840).padding(.horizontal, 12).padding(
+          .vertical, 8)
+      #else
+        .modifier(MessageGlass(radius: 25)).padding(12)
+      #endif
   }
   func toggleEditor() {
     withAnimation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.06)) {

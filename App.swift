@@ -43,10 +43,16 @@ final class BannerDelegate: NSObject, UNUserNotificationCenterDelegate {
         #else
           Root()
         #endif
-      }.environment(session).tint(
-        scheme == .dark
-          ? Color(red: 0.21, green: 0.78, blue: 0.69) : Color(red: 0.03, green: 0.5, blue: 0.44)
-      ).textFieldStyle(.roundedBorder)
+      }.environment(session)
+        #if os(iOS)
+          .modifier(PicoAppearance())
+        #else
+          .tint(
+            scheme == .dark
+              ? Color(red: 0.21, green: 0.78, blue: 0.69) : Color(red: 0.03, green: 0.5, blue: 0.44)
+          )
+        #endif
+        .textFieldStyle(.roundedBorder)
         .task {
           session.remember = true
           UNUserNotificationCenter.current().delegate = BannerDelegate.shared
@@ -164,7 +170,10 @@ struct Root: View {
   @State private var category = ""
   @State private var hidden = false
   #if os(iOS)
-    @State private var unreadOnly = false
+    @State private var scope = "全部"
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.picoTint) private var accent
+    @AppStorage("pico.dense") private var dense = false
     @FocusState private var finding: Bool
   #endif
   private var pending: Int { s.snapshot?.requests.count ?? 0 }
@@ -190,7 +199,11 @@ struct Root: View {
   private func roomList(_ friends: Bool) -> some View {
     let filtered = s.rooms.filter { r in
       #if os(iOS)
-        if !friends && !hidden && unreadOnly && (r.unread ?? 0) == 0 { return false }
+        if !friends && !hidden {
+          if scope == "未读" && (r.unread ?? 0) == 0 { return false }
+          if scope == "群聊" && r.owner == nil { return false }
+          if scope == "置顶" && r.pref?.pin != true { return false }
+        }
       #endif
       return
         (friends
@@ -265,7 +278,7 @@ struct Root: View {
               }
               VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
-                  Text(s.title(r)).font(.headline).lineLimit(1)
+                  Text(s.title(r)).font(.headline).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                   Spacer(minLength: 0)
                   if !friends && r.time > 0 {
                     let date = Date(timeIntervalSince1970: r.time / 1000)
@@ -303,10 +316,16 @@ struct Root: View {
           #endif
         }
         #if os(iOS)
-          .listRowInsets(EdgeInsets(top: 12, leading: 18, bottom: 12, trailing: 14))
-          .alignmentGuide(.listRowSeparatorLeading) { _ in 66 }
+          .listRowInsets(
+            EdgeInsets(top: dense ? 7 : 13, leading: 16, bottom: dense ? 7 : 13, trailing: 14)
+          )
+          .alignmentGuide(.listRowSeparatorLeading) { _ in dense ? 54 : 66 }
+          .listRowBackground(
+            !friends && r.pref?.pin == true
+              ? accent.opacity(0.09) : Color(uiColor: .secondarySystemGroupedBackground))
+        #else
+          .listRowBackground(!friends && r.pref?.pin == true ? Color.teal.opacity(0.08) : nil)
         #endif
-        .listRowBackground(!friends && r.pref?.pin == true ? Color.teal.opacity(0.08) : nil)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
           if !friends {
             Button {
@@ -332,11 +351,11 @@ struct Root: View {
         ContentUnavailableView("无匹配结果", systemImage: "magnifyingglass").allowsHitTesting(false)
       } else if items.isEmpty && !looking && (!friends || pending == 0) {
         #if os(iOS)
-          if unreadOnly && !friends && !hidden {
+          if scope != "全部" && !friends && !hidden {
             ContentUnavailableView {
-              Label("没有未读消息", systemImage: "checkmark.bubble")
+              Label(scope == "未读" ? "没有未读消息" : "暂无" + scope + "会话", systemImage: "checkmark.bubble")
             } actions: {
-              Button("显示全部") { unreadOnly = false }
+              Button("显示全部") { scope = "全部" }
             }
           } else {
             ContentUnavailableView {
@@ -359,22 +378,27 @@ struct Root: View {
       }
     }
     #if os(iOS)
-      .listStyle(.plain).scrollDismissesKeyboard(.interactively)
-      .navigationTitle(friends ? "好友" : (hidden ? "隐藏会话" : ""))
-      .navigationBarTitleDisplayMode(.inline)
+      .listStyle(.insetGrouped).scrollDismissesKeyboard(.interactively)
+      .contentMargins(.top, 8, for: .scrollContent)
+      .navigationTitle(friends ? "好友" : hidden ? "隐藏会话" : "消息")
+      .navigationBarTitleDisplayMode(widthClass == .regular ? .inline : .large)
+      .safeAreaInset(edge: .top, spacing: 0) {
+        if !friends && !hidden && !looking {
+          Picker("会话筛选", selection: $scope) {
+            ForEach(["全部", "未读", "群聊", "置顶"], id: \.self) { Text($0).tag($0) }
+          }.pickerStyle(.segmented).padding(.horizontal, 20).padding(.vertical, 8)
+          .sensoryFeedback(.selection, trigger: scope)
+        }
+      }
       .toolbar {
-        if !friends && !hidden {
+        if !friends && !hidden && s.total > 0 {
           ToolbarItem(placement: .topBarLeading) {
             Button {
-              unreadOnly.toggle()
+              scope = scope == "未读" ? "全部" : "未读"
             } label: {
-              Image(
-                systemName: unreadOnly
-                  ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle"
-              ).contentTransition(.symbolEffect(.replace))
-            }
-            .accessibilityLabel(unreadOnly ? "显示全部会话" : "只看未读")
-            .sensoryFeedback(.selection, trigger: unreadOnly)
+              Label(String(s.total), systemImage: "envelope.badge").labelStyle(.titleAndIcon)
+              .monospacedDigit().contentTransition(.numericText())
+            }.accessibilityLabel("未读消息 " + String(s.total))
           }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
@@ -392,24 +416,42 @@ struct Root: View {
     if let r = s.room {
       Chat(r: r, settings: { modal = "会话设置" }, columns: $columns).id(r.id)
     } else {
-      VStack(spacing: 12) {
-        Image(systemName: "bubble.left.and.bubble.right.fill").font(.system(size: 48))
-          .foregroundStyle(.teal.opacity(0.5))
-        Text("PicoChat").font(.title2.bold()).foregroundStyle(.secondary)
-      }
+      #if os(iOS)
+        ContentUnavailableView {
+          Label("选择一个会话", systemImage: "bubble.left.and.bubble.right.fill").foregroundStyle(accent)
+        } actions: {
+          Button("添加好友", systemImage: "person.badge.plus") { modal = "添加好友" }.buttonStyle(
+            .borderedProminent
+          ).buttonBorderShape(.capsule)
+        }
+      #else
+        VStack(spacing: 12) {
+          Image(systemName: "bubble.left.and.bubble.right.fill").font(.system(size: 48))
+            .foregroundStyle(.teal.opacity(0.5))
+          Text("PicoChat").font(.title2.bold()).foregroundStyle(.secondary)
+        }
+      #endif
     }
   }
   #if os(iOS)
-    private func stack(_ friends: Bool) -> some View {
+    @ViewBuilder private func stack(_ friends: Bool) -> some View {
       let index = friends ? 1 : 0
-      return NavigationStack(
-        path: Binding<[String]>(
-          get: { tab == index ? s.selected.map { [$0] } ?? [] : [] },
-          set: { if tab == index { s.selected = $0.last } }
-        )
-      ) {
-        roomList(friends).navigationDestination(for: String.self) { _ in
-          detail.toolbar(.hidden, for: .tabBar)
+      if widthClass == .regular {
+        NavigationSplitView(columnVisibility: $columns) {
+          roomList(friends).navigationSplitViewColumnWidth(min: 300, ideal: 355, max: 460)
+        } detail: {
+          detail
+        }.navigationSplitViewStyle(.balanced)
+      } else {
+        NavigationStack(
+          path: Binding<[String]>(
+            get: { tab == index ? s.selected.map { [$0] } ?? [] : [] },
+            set: { if tab == index { s.selected = $0.last } }
+          )
+        ) {
+          roomList(friends).navigationDestination(for: String.self) { _ in
+            detail.toolbar(.hidden, for: .tabBar)
+          }
         }
       }
     }
@@ -436,7 +478,10 @@ struct Root: View {
                 Image(systemName: "square.and.pencil").foregroundStyle(.tint).font(.title3)
               }.padding(.vertical, 12).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHint("编辑个人资料")
-          }.listRowBackground(Color.clear)
+          }.listRowBackground(
+            LinearGradient(
+              colors: [accent.opacity(0.18), accent.opacity(0.045)], startPoint: .topLeading,
+              endPoint: .bottomTrailing))
           Section {
             NavigationLink {
               SocialHome(p: s.me).navigationTitle("我的名片").navigationBarTitleDisplayMode(.inline)
@@ -446,6 +491,11 @@ struct Root: View {
             MessageLibrary()
           }
           Section {
+            NavigationLink {
+              AppearanceEditor()
+            } label: {
+              Label("外观与主题", systemImage: "paintpalette")
+            }
             NavigationLink {
               ChatPreferences()
             } label: {
@@ -544,7 +594,7 @@ struct Root: View {
         Login().onAppear {
           tab = 0
           #if os(iOS)
-            unreadOnly = false
+            scope = "全部"
           #endif
           looking = false
           search = ""
@@ -585,6 +635,15 @@ struct ChatPreferences: View {
   @Environment(Session.self) var s
   var body: some View {
     Form {
+      #if os(iOS)
+        Section {
+          NavigationLink {
+            AppearanceEditor()
+          } label: {
+            Label("外观与主题", systemImage: "paintpalette")
+          }
+        }
+      #endif
       Section {
         #if os(iOS)
           LockSwitch()
@@ -939,7 +998,13 @@ struct MessageGlass: ViewModifier {
   var backdrop: String? = nil
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceTransparency) private var reduce
+  #if os(iOS)
+    @Environment(\.picoTint) private var accent
+  #endif
   private var color: Color {
+    #if os(iOS)
+      if outgoing { return accent.opacity(scheme == .dark ? 0.29 : 0.19) }
+    #endif
     guard let hex = backdrop, let n = Int(hex.dropFirst(), radix: 16) else {
       return outgoing ? Color.mint.opacity(0.24) : Color.clear
     }
@@ -1014,6 +1079,9 @@ enum PicoFeedback {
   private struct ThreadRow: View {
     @Environment(Session.self) private var s
     let r: Room, friend: Bool
+    @AppStorage("pico.dense") private var dense = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.picoTint) private var accent
     private var preview: String {
       if friend { return "@" + s.peer(r).name }
       if r.last.isEmpty { return r.owner == nil ? s.peer(r).status : "\(r.members.count) 位成员" }
@@ -1022,10 +1090,17 @@ enum PicoFeedback {
     }
     var body: some View {
       HStack(spacing: 14) {
-        RoomPortrait(room: r, size: 52)
+        RoomPortrait(room: r, size: dense ? 40 : 52)
+          .overlay(alignment: .bottomTrailing) {
+            if r.owner == nil && s.peer(r).status == "在线" {
+              Circle().fill(.green).frame(width: 12, height: 12).overlay(
+                Circle().stroke(Color(uiColor: .secondarySystemGroupedBackground), lineWidth: 2)
+              ).accessibilityLabel("在线")
+            }
+          }
         VStack(alignment: .leading, spacing: 6) {
           HStack(spacing: 6) {
-            Text(s.title(r)).font(.headline).lineLimit(1)
+            Text(s.title(r)).font(.headline).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
             if !friend && r.pref?.pin == true {
               Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.tint)
                 .accessibilityLabel("已置顶")
@@ -1042,7 +1117,9 @@ enum PicoFeedback {
             }
           }
           HStack(spacing: 6) {
-            Text(preview).font(.subheadline).lineLimit(1).foregroundStyle(.secondary)
+            Text(preview).font(.subheadline).lineLimit(
+              typeSize.isAccessibilitySize ? 3 : dense ? 1 : 2
+            ).foregroundStyle(!friend && (r.unread ?? 0) > 0 ? .primary : .secondary)
             Spacer(minLength: 0)
             if !friend {
               if r.pref?.quiet == true {
@@ -1099,6 +1176,94 @@ enum PicoFeedback {
           }
         }.frame(width: size, height: size).accessibilityHidden(true)
       }
+    }
+  }
+#endif
+
+#if os(iOS)
+  private struct PicoTintKey: EnvironmentKey { static let defaultValue = Color.teal }
+  extension EnvironmentValues {
+    var picoTint: Color {
+      get { self[PicoTintKey.self] }
+      set { self[PicoTintKey.self] = newValue }
+    }
+  }
+  private enum Palette: String, CaseIterable {
+    case lagoon = "青屿"
+    case iris = "鸢尾"
+    case blue = "深海"
+    case rose = "蔷薇"
+    case amber = "琥珀"
+    case slate = "岩灰"
+    func color(_ dark: Bool) -> Color {
+      let pair: (String, String)
+      switch self {
+      case .lagoon: pair = ("#007266", "#64DBCA")
+      case .iris: pair = ("#6543B4", "#CFB9FF")
+      case .blue: pair = ("#205BB1", "#A6C8FF")
+      case .rose: pair = ("#A23160", "#FFB0CC")
+      case .amber: pair = ("#8D5100", "#FFBA70")
+      case .slate: pair = ("#455568", "#BDCCDF")
+      }
+      return Color(pico: dark ? pair.1 : pair.0)
+    }
+  }
+  private struct PicoAppearance: ViewModifier {
+    @AppStorage("pico.appearance") var mode = "auto"
+    @AppStorage("pico.palette") var palette = Palette.lagoon
+    @Environment(\.colorScheme) var scheme
+    func body(content: Content) -> some View {
+      let style: ColorScheme? = mode == "auto" ? nil : mode == "dark" ? .dark : .light
+      let tint = palette.color((style ?? scheme) == .dark)
+      content.preferredColorScheme(style).tint(tint).environment(\.picoTint, tint)
+    }
+  }
+  private struct AppearanceEditor: View {
+    @AppStorage("pico.appearance") var mode = "auto"
+    @AppStorage("pico.palette") var palette = Palette.lagoon
+    @AppStorage("pico.dense") var dense = false
+    @Environment(\.colorScheme) var scheme
+    var body: some View {
+      Form {
+        Section {
+          VStack(spacing: 12) {
+            Text("周末一起看展吗？").padding(12).modifier(MessageGlass()).frame(
+              maxWidth: .infinity, alignment: .leading)
+            Text("好呀，下午见！").padding(12).modifier(MessageGlass(outgoing: true)).frame(
+              maxWidth: .infinity, alignment: .trailing)
+          }.padding(.vertical, 10).accessibilityElement(children: .ignore).accessibilityLabel(
+            "对话预览")
+        }.listRowBackground(palette.color(scheme == .dark).opacity(0.09))
+        Section("显示模式") {
+          Picker("显示模式", selection: $mode) {
+            Text("跟随系统").tag("auto")
+            Text("浅色").tag("light")
+            Text("深色").tag("dark")
+          }.pickerStyle(.segmented)
+        }
+        Section("主题色") {
+          LazyVGrid(columns: [GridItem(.adaptive(minimum: 75), spacing: 12)], spacing: 18) {
+            ForEach(Palette.allCases, id: \.self) { item in
+              Button {
+                palette = item
+              } label: {
+                VStack(spacing: 6) {
+                  Circle().fill(item.color(scheme == .dark).gradient).frame(width: 44, height: 44)
+                    .overlay {
+                      if item == palette {
+                        Image(systemName: "checkmark").bold().foregroundStyle(
+                          scheme == .dark ? .black : .white)
+                      }
+                    }
+                  Text(item.rawValue).font(.caption).foregroundStyle(.primary)
+                }.frame(maxWidth: .infinity)
+              }.buttonStyle(.plain).accessibilityAddTraits(palette == item ? .isSelected : [])
+            }
+          }.padding(.vertical, 10)
+        }
+        Section("会话列表") { Toggle("紧凑排列", isOn: $dense) }
+      }.navigationTitle("外观与主题").navigationBarTitleDisplayMode(.inline).sensoryFeedback(
+        .selection, trigger: palette)
     }
   }
 #endif

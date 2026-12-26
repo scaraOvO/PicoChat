@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { Appearance } from "./desktop.jsx";
 import "./preferences.css";
+import {Palette} from "./material.jsx";
 
 function Portrait({ me, avatar, toast }) {
   const input = useRef(null);
@@ -145,6 +146,7 @@ export function Preferences({
       <div className="pref-options">
         <h3>外观与操作</h3>
         <Appearance open={open} />
+<Palette/>
         <h3>聊天与通知</h3>
         <div className="pref-group">
           <label className="pref-toggle">

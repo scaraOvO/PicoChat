@@ -78,10 +78,27 @@ try {
   await a.keyboard.press("Escape");
   const invitation = b.locator(".wall-invite");
   await invitation.locator("img").waitFor();
-  if (await b.locator(".stream[data-wall]").count()) throw Error("Unaccepted wallpaper");
+  if (await b.locator(".stream[data-wall]").count())
+    throw Error("Unaccepted wallpaper");
   await invitation.getByText("接受").click();
   await b.locator(".stream[data-wall]").waitFor();
   await invitation.waitFor({ state: "hidden" });
+  const post = a.locator(".message-row .bubble").last();
+  const chip = (page, icon) =>
+    page.locator(".reactions button").filter({ hasText: icon }).last();
+  for (const icon of ["🥺", "❤️"]) {
+    await post.getByLabel("消息操作").click();
+    await a
+      .locator(".message-menu .reaction")
+      .filter({ hasText: icon })
+      .click();
+    await chip(b, icon).waitFor();
+  }
+  await chip(b, "🥺").click();
+  await chip(a, "🥺").locator("small").filter({ hasText: "2" }).waitFor();
+  await chip(a, "🥺").click();
+  await chip(b, "🥺").locator("small").waitFor({ state: "hidden" });
+  await chip(a, "❤️").waitFor();
   await menu("共享待办");
   await a.locator(".creative textarea").fill("买花\n吃饭");
   await a.locator(".creative .primary").click();

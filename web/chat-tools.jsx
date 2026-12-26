@@ -353,7 +353,7 @@ export function Picker({
     </section>
   );
 }
-export function Stamp({ time, receipt, star, dots }) {
+export function Stamp({ receipt, star, dots }) {
   const Icon =
     receipt === "已读"
       ? CircleCheck
@@ -363,10 +363,7 @@ export function Stamp({ time, receipt, star, dots }) {
   return (
     <div className="stamp">
       {dots}
-      <time>
-        {star ? "★ " : ""}
-        {time}
-      </time>
+      {star && <span aria-label="已收藏">★</span>}
       {receipt && (
         <span
           title={receipt}
@@ -380,9 +377,17 @@ export function Stamp({ time, receipt, star, dots }) {
     </div>
   );
 }
+export function reacted(m, uid, emoji) {
+  return (
+    m.reactions?.[uid] === emoji || !!m.extraReactions?.[uid]?.includes(emoji)
+  );
+}
 export function Reactions({ m, uid, react }) {
   const counts = new Map();
-  for (const emoji of Object.values(m.reactions || {}))
+  for (const emoji of [
+    ...Object.values(m.reactions || {}),
+    ...Object.values(m.extraReactions || {}).flat(),
+  ])
     counts.set(emoji, (counts.get(emoji) || 0) + 1);
   if (!counts.size) return null;
   return (
@@ -390,7 +395,8 @@ export function Reactions({ m, uid, react }) {
       {Array.from(counts, ([emoji, count]) => (
         <button
           key={emoji}
-          aria-pressed={m.reactions[uid] === emoji}
+          aria-pressed={reacted(m, uid, emoji)}
+          title={reacted(m, uid, emoji) ? "取消回应" : "回应 +1"}
           onClick={() => react(emoji)}
         >
           {emoji}

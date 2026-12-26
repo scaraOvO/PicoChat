@@ -28,17 +28,22 @@ try {
   const a = await open(0),
     b = await open(1);
   async function checkHeight(selector) {
-    const gap = await a.locator(selector).evaluate(
-      (el) => window.innerHeight - el.getBoundingClientRect().bottom,
-    );
+    const gap = await a
+      .locator(selector)
+      .evaluate((el) => window.innerHeight - el.getBoundingClientRect().bottom);
     if (Math.abs(gap) > 1) throw Error(selector + " bottom gap: " + gap);
   }
   await a.setViewportSize({ width: 1300, height: 782 });
   await a.locator("section[aria-live]").waitFor({ state: "attached" });
   await checkHeight("nav");
   await checkHeight(".chat");
+  const rect = await a.locator(".chat").boundingBox();
+  if (rect.y !== 0 || rect.width + rect.x !== 1300) throw Error("Chat inset");
   await a.setViewportSize({ width: 390, height: 844 });
-  await checkHeight("aside");
+  await checkHeight("nav");
+  const mobileList = await a.locator("aside").boundingBox();
+  const mobileNav = await a.locator("nav").boundingBox();
+  if (mobileList.height !== mobileNav.y) throw Error("Mobile navigation gap");
   await a.setViewportSize({ width: 1300, height: 782 });
   await a.getByTitle("添加好友").click();
   await a.locator("[name=q]").fill(name + "1");
@@ -53,6 +58,11 @@ try {
   await a.emulateMedia({ colorScheme: "dark" });
   await a.waitForSelector("html[data-theme=dark]");
   await a.getByTitle("个人设置").click();
+  await a.getByRole("button", { name: "鸢尾", exact: true }).click();
+  assert.equal(
+    await a.locator(".tone-list [aria-pressed=true]").innerText(),
+    "鸢尾",
+  );
   await a.getByText("浅色", { exact: true }).click();
   await a.waitForSelector("html[data-theme=light]");
   await a.getByText("跟随系统", { exact: true }).click();

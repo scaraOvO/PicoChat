@@ -78,7 +78,8 @@ struct Message: Codable, Identifiable {
   var links: [MessageLink]?
   let _id: String, from: Int, text: String
   var time: Double?, room: String?, file: Media?, reply: String?, burn: Bool?, consumed: Bool?,
-    star: Bool?, mentions: [Int]?, reactions: [String: String]?, pinned: Bool?, recalled: Bool?,
+    star: Bool?, mentions: [Int]?, reactions: [String: String]?,
+    extraReactions: [String: [String]]?, pinned: Bool?, recalled: Bool?,
     recalledBy: Int?,
     options: [String]?, votes: [String: Int]?, pat: Int?
   var id: String { _id }

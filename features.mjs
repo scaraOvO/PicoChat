@@ -562,7 +562,24 @@ export async function features({
                 },
                 reactions: {
                   $sum: {
-                    $size: { $objectToArray: { $ifNull: ["$reactions", {}] } },
+                    $add: [
+                      {
+                        $size: {
+                          $objectToArray: { $ifNull: ["$reactions", {}] },
+                        },
+                      },
+                      {
+                        $reduce: {
+                          input: {
+                            $objectToArray: {
+                              $ifNull: ["$extraReactions", {}],
+                            },
+                          },
+                          initialValue: 0,
+                          in: { $add: ["$$value", { $size: "$$this.v" }] },
+                        },
+                      },
+                    ],
                   },
                 },
               },
@@ -883,10 +900,25 @@ export async function features({
             };
           else if (cmd === "react") {
             const emoji = str(b.emoji, 18);
-            changes =
-              m.reactions?.[uid] === emoji
-                ? { $unset: { ["reactions." + uid]: 1 } }
-                : { $set: { ["reactions." + uid]: emoji } };
+            // Keep one string per user for clients predating multiple reactions.
+            const mine = new Set(
+              [m.reactions?.[uid], ...(m.extraReactions?.[uid] || [])].filter(
+                Boolean,
+              ),
+            );
+            if (!mine.delete(emoji)) {
+              check(mine.size < 12, "每条消息最多回应 12 种表情");
+              mine.add(emoji);
+            }
+            const [first, ...rest] = mine;
+            changes = {};
+            for (const [key, value] of [
+              ["reactions", first],
+              ["extraReactions", rest.length ? rest : null],
+            ]) {
+              const op = value ? "$set" : "$unset";
+              (changes[op] ??= {})[key + "." + uid] = value || 1;
+            }
           } else if (cmd === "vote") {
             check(
               canSpeak(r, uid) &&

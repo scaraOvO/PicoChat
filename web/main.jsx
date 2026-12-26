@@ -6,6 +6,7 @@ import {
   Picker,
   Stamp,
   Reactions,
+  reacted,
 } from "./chat-tools.jsx";
 import { Preferences } from "./preferences.jsx";
 import {
@@ -52,6 +53,8 @@ import {
 } from "lucide-react";
 import "./style.css";
 import "./chat-tools.css";
+import { Welcome, Scopes, EmptyList } from "./material.jsx";
+import "./material.css";
 const windowsClient = new URLSearchParams(location.search).has("windows");
 if (windowsClient) document.body.className = "win";
 function Logo() {
@@ -492,6 +495,7 @@ function App() {
     [modal, open] = state(""),
     [found, find] = state(null),
     [tab, contacts] = state(false),
+    [scope, setScope] = state(0),
     [q, query] = state(""),
     [text, draft] = state(""),
     [writers, write] = state({}),
@@ -1368,14 +1372,32 @@ function App() {
       {title}
     </label>
   );
+  const threads = rooms
+    .filter(
+      (x) =>
+        (tab
+          ? !x.title && (!category || x.pref?.category === category)
+          : !!x.pref?.hidden === hidden) &&
+        title(x).toLowerCase().includes(q.toLowerCase()),
+    )
+    .filter(
+      (x) =>
+        windowsClient ||
+        tab ||
+        hidden ||
+        !scope ||
+        (scope === 1 ? x.unread > 0 : scope === 2 ? !!x.title : !!x.pref?.pin),
+    );
   return (
     <div className={"layout " + (r ? "selected" : "")}>
       <nav>
+        {!windowsClient && <Logo />}
         {btn(
           MessageCircle,
           "聊天",
           () => {
             contacts(false);
+            query("");
             go("");
           },
           !tab,
@@ -1385,6 +1407,7 @@ function App() {
           "通讯录",
           () => {
             contacts(true);
+            query("");
             go("");
           },
           tab,
@@ -1392,26 +1415,33 @@ function App() {
         <div className="grow" />
         {me.admin && btn(ShieldCheck, "管理后台", () => adminCall())}
         {btn(Settings, "个人设置", () => open("个人设置"))}
-        <button onClick={() => open("个人设置")}>{avatar(me)}</button>
+        <button aria-label="我的资料" onClick={() => open("个人设置")}>
+          {avatar(me)}
+        </button>
       </nav>
       <aside>
-        <header>
-          {offline && <small>离线</small>}
-          <h2>{tab ? "通讯录" : "聊天"}</h2>
-          <div className="grow" />
-          {btn(UserPlus, "添加好友", () => {
-            find(null);
-            open("添加好友");
-          })}
-          {btn(Plus, "创建群聊", () => open("创建群聊"))}
-        </header>
-        <div className="field search">
-          <Search size={18} />
-          <input
-            placeholder="搜索"
-            value={q}
-            onChange={(e) => query(e.target.value)}
-          />
+        <div className="list-head">
+          <header>
+            {offline && <small>离线</small>}
+            <h2>{tab ? "通讯录" : "聊天"}</h2>
+            <div className="grow" />
+            {btn(UserPlus, "添加好友", () => {
+              find(null);
+              open("添加好友");
+            })}
+            {btn(Plus, "创建群聊", () => open("创建群聊"))}
+          </header>
+          <div className="field search">
+            <Search size={18} />
+            <input
+              placeholder="搜索"
+              value={q}
+              onChange={(e) => query(e.target.value)}
+            />
+          </div>
+          {!windowsClient && !tab && !hidden && (
+            <Scopes scope={scope} setScope={setScope} />
+          )}
         </div>
         {invitation && (
           <button
@@ -1445,64 +1475,72 @@ function App() {
             好友申请 · {requests.length}
           </button>
         )}
-        {rooms
-          .filter(
-            (x) =>
-              (tab
-                ? !x.title && (!category || x.pref?.category === category)
-                : !!x.pref?.hidden === hidden) &&
-              title(x).toLowerCase().includes(q.toLowerCase()),
-          )
-          .map((x) => (
-            <button
-              key={x.room}
-              className={
-                "row thread " +
-                (x.pref?.pin ? "pinned " : "") +
-                (x === r ? "chosen" : "")
-              }
-              onClick={() => go(x.room)}
-            >
-              {x.avatar ? (
-                <span className="avatar">
-                  <AvatarPhoto src={x.avatar} fallback={<Users />} />
-                </span>
-              ) : x.title ? (
-                <span className="mosaic">
-                  {x.members.slice(0, 4).map((id) => (
-                    <span key={id}>{avatar(user(id))}</span>
-                  ))}
-                </span>
-              ) : (
-                avatar(peer(x))
-              )}
-              <div className="grow">
-                <b>{title(x)}</b>
-                <small>
-                  {tab
-                    ? peer(x).status
-                    : x.last
-                      ? (x.title && x.lastFrom
-                          ? (x.aliases?.[x.lastFrom] ||
-                              name(user(x.lastFrom))) + "："
-                          : "") + x.last
-                      : x.title
-                        ? x.members.length + " 位成员"
-                        : peer(x).status}
-                </small>
-              </div>
-              <small className="thread-info">
-                {stamp(x.time, time)}
-                <span>
-                  {x.pref?.pin && <PinMark size={13} />}
-                  {x.pref?.quiet && <SilentMark size={13} />}
-                  {x.unread > 0 && (
-                    <b className="count">{x.unread > 99 ? "99+" : x.unread}</b>
-                  )}
-                </span>
+        {!windowsClient &&
+          !threads.length &&
+          rooms.length > 0 &&
+          (q || (!tab && scope > 0)) && (
+            <EmptyList
+              reset={() => {
+                query("");
+                setScope(0);
+                groupBy("");
+              }}
+            />
+          )}
+        {threads.map((x) => (
+          <button
+            key={x.room}
+            className={
+              "row thread " +
+              (x.pref?.pin ? "pinned " : "") +
+              (x === r ? "chosen" : "")
+            }
+            data-online={
+              (!windowsClient && !x.title && peer(x).status === "在线") ||
+              undefined
+            }
+            onClick={() => go(x.room)}
+          >
+            {x.avatar ? (
+              <span className="avatar">
+                <AvatarPhoto src={x.avatar} fallback={<Users />} />
+              </span>
+            ) : x.title ? (
+              <span className="mosaic">
+                {x.members.slice(0, 4).map((id) => (
+                  <span key={id}>{avatar(user(id))}</span>
+                ))}
+              </span>
+            ) : (
+              avatar(peer(x))
+            )}
+            <div className="grow">
+              <b>{title(x)}</b>
+              <small>
+                {tab
+                  ? peer(x).status
+                  : x.last
+                    ? (x.title && x.lastFrom
+                        ? (x.aliases?.[x.lastFrom] || name(user(x.lastFrom))) +
+                          "："
+                        : "") + x.last
+                    : x.title
+                      ? x.members.length + " 位成员"
+                      : peer(x).status}
               </small>
-            </button>
-          ))}
+            </div>
+            <small className="thread-info">
+              {stamp(x.time, time)}
+              <span>
+                {x.pref?.pin && <PinMark size={13} />}
+                {x.pref?.quiet && <SilentMark size={13} />}
+                {x.unread > 0 && (
+                  <b className="count">{x.unread > 99 ? "99+" : x.unread}</b>
+                )}
+              </span>
+            </small>
+          </button>
+        ))}
         {!rooms.length && (
           <center className="empty">
             <button
@@ -1535,9 +1573,26 @@ function App() {
         }}
       >
         {!r ? (
-          <div className="empty">
-            <Logo />
-          </div>
+          windowsClient ? (
+            <div className="empty">
+              <Logo />
+            </div>
+          ) : (
+            <Welcome
+              start={() => {
+                if (!friends.length) {
+                  find(null);
+                  open("添加好友");
+                  return;
+                }
+                contacts(true);
+                query("");
+                groupBy("");
+                document.querySelector("aside .search input")?.focus();
+              }}
+              group={() => open("创建群聊")}
+            />
+          )
         ) : (
           <>
             <header>
@@ -1699,9 +1754,18 @@ function App() {
                   const sender = user(m.from);
                   return (
                     <React.Fragment key={m._id}>
-                      {dayStart && (
-                        <center>
-                          <span>{new Date(m.time).toLocaleDateString()}</span>
+                      {(dayStart ||
+                        (!windowsClient && m.time - prev.time >= 300000)) && (
+                        <center className="time-break">
+                          <span>
+                            {windowsClient
+                              ? new Date(m.time).toLocaleDateString()
+                              : (dayStart
+                                  ? stamp(m.time, time) === time(m.time)
+                                    ? ""
+                                    : stamp(m.time, time) + " "
+                                  : "") + time(m.time)}
+                          </span>
                         </center>
                       )}
                       <div
@@ -1726,6 +1790,11 @@ function App() {
                         )}
                         <div
                           id={m._id}
+                          title={
+                            windowsClient
+                              ? undefined
+                              : new Date(m.time).toLocaleString()
+                          }
                           className={
                             "bubble " +
                             (arrivals.includes(m._id) ? "arrival " : "") +
@@ -1866,7 +1935,7 @@ function App() {
                                     ThumbsUp,
                                     "点赞",
                                     () => msg("react", m, { emoji: "👍" }),
-                                    m.reactions?.[me.uid] === "👍",
+                                    reacted(m, me.uid, "👍"),
                                   )}
                                   {btn(
                                     Star,
@@ -1900,7 +1969,6 @@ function App() {
                                 </>
                               ) : (
                                 <Stamp
-                                  time={time(m.time)}
                                   receipt={receipt(m)}
                                   star={m.star}
                                   dots={
@@ -2209,6 +2277,11 @@ function App() {
             {modal === "消息" && focus && (
               <>
                 <div className="actions">
+                  {!windowsClient && (
+                    <time className="exact-time">
+                      {new Date(focus.time).toLocaleString()}
+                    </time>
+                  )}
                   {!focus.burn && !focus.recalled && (
                     <>
                       {focus.from === me.uid &&
@@ -2219,9 +2292,26 @@ function App() {
                         !focus.options && (
                           <button onClick={() => open("编辑消息")}>编辑</button>
                         )}
-                      {["👍", "❤️", "😂", "🎉", "😮", "😢"].map((emoji) => (
+                      {(windowsClient
+                        ? ["👍", "❤️", "😂", "🎉", "😮", "😢"]
+                        : [
+                            "👍",
+                            "❤️",
+                            "😂",
+                            "🎉",
+                            "😮",
+                            "😢",
+                            "🥺",
+                            "🤣",
+                            "🔥",
+                            "🙏",
+                            "👏",
+                            "🤔",
+                          ]
+                      ).map((emoji) => (
                         <button
                           className="reaction"
+                          aria-pressed={reacted(focus, me.uid, emoji)}
                           key={emoji}
                           onClick={() => msg("react", focus, { emoji })}
                         >
@@ -2531,7 +2621,10 @@ function App() {
                       type="color"
                       defaultValue={r.pref?.background || "#edf4f1"}
                       onBlur={(e) => {
-                        if (windowsClient || e.target.value !== e.target.defaultValue)
+                        if (
+                          windowsClient ||
+                          e.target.value !== e.target.defaultValue
+                        )
                           preference({ background: e.target.value });
                       }}
                     />
@@ -2991,15 +3084,16 @@ function App() {
         </div>
       )}
       {/* Keep the live region outside the grid even when there are no toasts. */}
-      {!windowsClient && createPortal(
-        <Toaster
-          position="top-center"
-          duration={2700}
-          theme={document.documentElement.dataset.theme}
-          toastOptions={{ className: "glass-toast" }}
-        />,
-        document.body,
-      )}
+      {!windowsClient &&
+        createPortal(
+          <Toaster
+            position="top-center"
+            duration={2700}
+            theme={document.documentElement.dataset.theme}
+            toastOptions={{ className: "glass-toast" }}
+          />,
+          document.body,
+        )}
       {notice && <div className="toast">{notice}</div>}
     </div>
   );

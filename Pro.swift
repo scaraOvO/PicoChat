@@ -568,10 +568,15 @@ struct ChatBubble: View {
 
   }
   #if os(iOS)
+    private func hasReacted(_ emoji: String) -> Bool {
+      let uid = String(s.me.uid)
+      return m.reactions?[uid] == emoji || m.extraReactions?[uid]?.contains(emoji) == true
+    }
     @ViewBuilder private var reactionBar: some View {
       if let items = m.reactions, !items.isEmpty {
-        let counts = Dictionary(grouping: items.values, by: { $0 })
-        HStack(spacing: 4) {
+        let all = Array(items.values) + (m.extraReactions ?? [:]).values.flatMap { $0 }
+        let counts = Dictionary(grouping: all, by: { $0 })
+        ReactionFlow {
           ForEach(counts.keys.sorted(), id: \.self) { emoji in
             Button {
               action("react", ["emoji": emoji])
@@ -581,8 +586,16 @@ struct ChatBubble: View {
                 if let count = counts[emoji]?.count, count > 1 {
                   Text(String(count)).font(.caption.bold()).contentTransition(.numericText())
                 }
-              }.padding(.horizontal, 8).padding(.vertical, 4).modifier(GlassBar())
-            }.buttonStyle(.plain)
+              }.padding(.horizontal, 10).padding(.vertical, 6)
+                .background(
+                  hasReacted(emoji)
+                    ? AnyShapeStyle(.tint.opacity(0.22)) : AnyShapeStyle(.thinMaterial),
+                  in: Capsule()
+                )
+                .overlay(
+                  Capsule().stroke(
+                    hasReacted(emoji) ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary)))
+            }.buttonStyle(.plain).accessibilityHint(hasReacted(emoji) ? "取消回应" : "回应加一")
           }
         }
       }
@@ -624,7 +637,9 @@ struct ChatBubble: View {
       if m.mentions?.contains(where: { $0 == 0 || $0 == s.me.uid }) == true {
         Text("@你").foregroundStyle(.orange)
       }
-      Text(Date(timeIntervalSince1970: (m.time ?? 0) / 1000), style: .time)
+      #if os(macOS)
+        Text(Date(timeIntervalSince1970: (m.time ?? 0) / 1000), style: .time)
+      #endif
       if mine {
         #if os(iOS)
           Image(
@@ -640,96 +655,102 @@ struct ChatBubble: View {
     }.font(.caption2).foregroundStyle(.secondary)
   }
   private var content: some View {
-    VStack(alignment: .leading, spacing: 5) {
-      if r.owner != nil && !mine && !joined {
-        Text(s.member(m.from, r)).font(.caption.bold()).foregroundStyle(.teal)
-      }
-      if let id = m.reply {
-        Text(s.rows.first { $0.id == id }?.text ?? "原消息不可用").lineLimit(2).font(.caption).padding(
-          6
-        ).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-      }
-      #if os(iOS)
-        if let w = m.widget {
-          WidgetBubble(w: w, m: m, r: r)
-        } else if m.box == nil, let file = m.file {
-          MediaView(media: file, room: r.id)
+    HStack(alignment: .bottom, spacing: 6) {
+      VStack(alignment: .leading, spacing: 5) {
+        if r.owner != nil && !mine && !joined {
+          Text(s.member(m.from, r)).font(.caption.bold()).foregroundStyle(.teal)
         }
-        if let secret = m.spoiler {
-          Button {
-            withAnimation { showing.toggle() }
-          } label: {
-            if showing { Text(secret) } else { Label("点击查看剧透", systemImage: "eye.slash") }
-          }.onChange(of: m.edited) { showing = false }
+        if let id = m.reply {
+          Text(s.rows.first { $0.id == id }?.text ?? "原消息不可用").lineLimit(2).font(.caption).padding(
+            6
+          ).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
         }
-        if m.edited != nil { Text("已编辑").font(.caption2).foregroundStyle(.secondary) }
-      #else
-        if let file = m.file { MediaView(media: file, room: r.id) }
-      #endif
-      #if os(iOS)
-        let allowBurn = false
-      #else
-        let allowBurn = true
-      #endif
-      if allowBurn && m.burn == true && m.consumed != true {
-        Button("🔥 点击查看") {
-          s.run {
-            let v = try await s.json("message", ["room": r.id, "mid": m.id, "cmd": "open"])
-            if let text = v["text"] as? String { open(text) }
-          }
-        }
-      } else {
         #if os(iOS)
-          if m.box != nil || m.burn == true {
-            Text("此类消息暂不可用")
-          } else if m.links?.first?.only != true && m.spoiler == nil && m.widget == nil
-            && !(bare && m.file != nil && m.text == "📎 " + (m.file?.name ?? ""))
-          {
-            if emojiOnly && m.text.count <= 4
-              && m.text.allSatisfy({ UIImage(named: emojiKey($0)) != nil })
-            {
-              HStack(spacing: 3) {
-                ForEach(Array(m.text.enumerated()), id: \.offset) { _, symbol in
-                  Image(emojiKey(symbol)).resizable().scaledToFit().frame(width: 42, height: 42)
-                }
-              }.accessibilityElement(children: .ignore).accessibilityLabel(m.text)
-            } else {
-              Text(m.text).font(emojiOnly ? .largeTitle : .body)
+          if let w = m.widget {
+            WidgetBubble(w: w, m: m, r: r)
+          } else if m.box == nil, let file = m.file {
+            MediaView(media: file, room: r.id)
+          }
+          if let secret = m.spoiler {
+            Button {
+              withAnimation { showing.toggle() }
+            } label: {
+              if showing { Text(secret) } else { Label("点击查看剧透", systemImage: "eye.slash") }
+            }.onChange(of: m.edited) { showing = false }
+          }
+          if m.edited != nil { Text("已编辑").font(.caption2).foregroundStyle(.secondary) }
+        #else
+          if let file = m.file { MediaView(media: file, room: r.id) }
+        #endif
+        #if os(iOS)
+          let allowBurn = false
+        #else
+          let allowBurn = true
+        #endif
+        if allowBurn && m.burn == true && m.consumed != true {
+          Button("🔥 点击查看") {
+            s.run {
+              let v = try await s.json("message", ["room": r.id, "mid": m.id, "cmd": "open"])
+              if let text = v["text"] as? String { open(text) }
             }
           }
-        #else
-          if m.links?.first?.only != true { Text(m.text) }
-        #endif
-        ForEach(Array((m.links ?? []).enumerated()), id: \.element.url) { i, item in
-          MessageCard(item: item, room: r.id, mid: m.id, index: i)
-        }
-      }
-      if let items = m.options {
-        ForEach(items.indices, id: \.self) { i in
-          Button {
-            action("vote", ["index": i])
-          } label: {
-            HStack {
-              Image(
-                systemName: m.votes?[String(s.me.uid)] == i ? "checkmark.circle.fill" : "circle")
-              Text(items[i])
-              Text(String(m.votes?.values.filter { $0 == i }.count ?? 0))
+        } else {
+          #if os(iOS)
+            if m.box != nil || m.burn == true {
+              Text("此类消息暂不可用")
+            } else if m.links?.first?.only != true && m.spoiler == nil && m.widget == nil
+              && !(bare && m.file != nil && m.text == "📎 " + (m.file?.name ?? ""))
+            {
+              if emojiOnly && m.text.count <= 4
+                && m.text.allSatisfy({ UIImage(named: emojiKey($0)) != nil })
+              {
+                HStack(spacing: 3) {
+                  ForEach(Array(m.text.enumerated()), id: \.offset) { _, symbol in
+                    Image(emojiKey(symbol)).resizable().scaledToFit().frame(width: 42, height: 42)
+                  }
+                }.accessibilityElement(children: .ignore).accessibilityLabel(m.text)
+              } else {
+                Text(m.text).font(emojiOnly ? .largeTitle : .body)
+              }
             }
-          }.buttonStyle(.bordered)
+          #else
+            if m.links?.first?.only != true { Text(m.text) }
+          #endif
+          ForEach(Array((m.links ?? []).enumerated()), id: \.element.url) { i, item in
+            MessageCard(item: item, room: r.id, mid: m.id, index: i)
+          }
         }
+        if let items = m.options {
+          ForEach(items.indices, id: \.self) { i in
+            Button {
+              action("vote", ["index": i])
+            } label: {
+              HStack {
+                Image(
+                  systemName: m.votes?[String(s.me.uid)] == i ? "checkmark.circle.fill" : "circle")
+                Text(items[i])
+                Text(String(m.votes?.values.filter { $0 == i }.count ?? 0))
+              }
+            }.buttonStyle(.bordered)
+          }
+        }
+        #if os(macOS)
+          if let reactions = m.reactions, !reactions.isEmpty {
+            Text(reactions.values.sorted().joined()).font(.callout)
+          }
+          stamp
+        #endif
       }
-      #if os(macOS)
-        if let reactions = m.reactions, !reactions.isEmpty {
-          Text(reactions.values.sorted().joined()).font(.callout)
+      #if os(iOS)
+        if mine || m.pinned == true || m.star == true
+          || m.mentions?.contains(where: { $0 == 0 || $0 == s.me.uid }) == true
+        {
+          stamp.fixedSize().padding(bare ? 3 : 0).background {
+            if bare { Capsule().fill(.regularMaterial) }
+          }
         }
-        stamp
-      #else
-        stamp.hidden().accessibilityHidden(true)
       #endif
     }
-    #if os(iOS)
-      .overlay(alignment: .bottomTrailing) { stamp }
-    #endif
     .padding(bare ? 0 : 11).modifier(
       MessageGlass(outgoing: mine, bare: bare, backdrop: r.pref?.background)
     )
@@ -764,6 +785,12 @@ struct ChatBubble: View {
     #endif
   }
   @ViewBuilder var menu: some View {
+    #if os(iOS)
+      if let time = m.time {
+        Text(
+          Date(timeIntervalSince1970: time / 1000).formatted(date: .abbreviated, time: .standard))
+      }
+    #endif
     if m.recalled != true {
       if m.burn != true {
         ControlGroup {
@@ -772,6 +799,16 @@ struct ChatBubble: View {
           }
         }.controlGroupStyle(.compactMenu)
         #if os(iOS)
+          Menu("更多回应", systemImage: "face.smiling") {
+            ForEach(["👍", "❤️", "😂", "🎉", "😮", "😢", "🥺", "🤣", "🔥", "🙏", "👏", "🤔"], id: \.self) {
+              emoji in
+              Button {
+                action("react", ["emoji": emoji])
+              } label: {
+                if hasReacted(emoji) { Label(emoji, systemImage: "checkmark") } else { Text(emoji) }
+              }
+            }
+          }
           if mine && m.box == nil && m.file == nil && m.widget == nil && m.pat == nil
             && m.options == nil
           {
@@ -1057,6 +1094,41 @@ struct MessageLibrary: View {
           }
         }
         Button("恢复默认背景") { s.pref(current, ["background": ""]) }
+      }
+    }
+  }
+#endif
+
+#if os(iOS)
+  private struct ReactionFlow: Layout {
+    private func positions(_ width: CGFloat, _ children: Subviews) -> ([CGPoint], CGSize) {
+      var x: CGFloat = 0
+      var y: CGFloat = 0
+      var h: CGFloat = 0
+      var w: CGFloat = 0
+      var points = [CGPoint]()
+      for child in children {
+        let size = child.sizeThatFits(.unspecified)
+        if x > 0 && x + size.width > width {
+          x = 0
+          y += h + 4
+          h = 0
+        }
+        points.append(CGPoint(x: x, y: y))
+        w = max(w, x + size.width)
+        x += size.width + 4
+        h = max(h, size.height)
+      }
+      return (points, CGSize(width: w, height: y + h))
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+      positions(proposal.width ?? .infinity, subviews).1
+    }
+    func placeSubviews(
+      in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+      for (view, p) in zip(subviews, positions(bounds.width, subviews).0) {
+        view.place(at: CGPoint(x: bounds.minX + p.x, y: bounds.minY + p.y), proposal: .unspecified)
       }
     }
   }
