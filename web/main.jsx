@@ -1,3 +1,4 @@
+import { Badges, BadgePicker } from "./badges.jsx";
 import { Commands, positionMenu } from "./commands.jsx";
 import NumberFlow from "@number-flow/react";
 import { Toaster, toast as notify } from "sonner";
@@ -1042,6 +1043,15 @@ function App() {
             open,
             more,
             onSave,
+            badgeEditor: (
+              <BadgePicker
+                key={JSON.stringify([me.ownedBadges, me.wornBadges])}
+                person={me}
+                save={(badges) =>
+                  act("wearBadges", { badges }, "佩戴已保存", false)
+                }
+              />
+            ),
             typewriter,
             notify,
             hidden,
@@ -1157,7 +1167,8 @@ function App() {
         {avatar(u)}
         <div className="grow">
           <b>
-            {name(u)} <em>{u.badge}</em>
+            {name(u)}
+            <Badges person={u} />
           </b>
           <small>
             @{u.name} · {u.uid} {u.status}
@@ -1254,8 +1265,9 @@ function App() {
       <Icon />
     </button>
   );
-  function adminCall(cmd, uid, badge) {
-    act("admin", { cmd, uid, badge }, "", false);
+  function adminCall(cmd, uid) {
+    edit(null);
+    act("admin", { cmd, uid }, "", false);
     open("管理后台");
   }
   const time = (t) =>
@@ -1533,7 +1545,10 @@ function App() {
               avatar(peer(x))
             )}
             <div className="grow">
-              <b>{title(x)}</b>
+              <b>
+                {title(x)}
+                {!x.title && <Badges person={peer(x)} />}
+              </b>
               <small>
                 {tab
                   ? peer(x).status
@@ -1652,7 +1667,8 @@ function App() {
                 }
               >
                 <b>
-                  {title(r)} <em>{!r.title && peer(r).badge}</em>
+                  {title(r)}
+                  {!r.title && <Badges person={peer(r)} />}
                 </b>
                 <small>
                   {r.title ? r.members.length + " 位成员" : peer(r).status}
@@ -1863,6 +1879,7 @@ function App() {
                                   }
                                 >
                                   {label(m.from)}
+                                  <Badges person={user(m.from)} />
                                 </strong>
                               )}
                               {m.reply && (
@@ -3090,38 +3107,41 @@ function App() {
                   {admin.messages} 条消息
                 </p>
                 {admin.people.map((u) => (
-                  <div className="line" key={u.uid}>
-                    {who(u)}
-                    {!u.admin && (
-                      <>
-                        {" "}
-                        {editing === u.uid ? (
-                          <form
-                            className="line"
-                            onSubmit={form((d) => {
-                              adminCall("badge", u.uid, d.badge);
-                              edit(null);
-                            })}
-                          >
-                            <input
-                              name="badge"
-                              aria-label="徽章"
-                              defaultValue={u.badge}
-                              maxLength={12}
-                            />
-                            <button>
-                              <Check />
-                            </button>
-                          </form>
-                        ) : (
-                          <button onClick={() => edit(u.uid)}>徽章</button>
-                        )}
+                  <React.Fragment key={u.uid}>
+                    <div className="line">
+                      {who(u)}
+                      <button
+                        onClick={() => edit(editing === u.uid ? null : u.uid)}
+                      >
+                        徽章
+                      </button>
+                      {!u.admin && (
                         <button onClick={() => adminCall("ban", u.uid)}>
                           {u.banned ? "解封" : "停用"}
                         </button>
-                      </>
+                      )}
+                    </div>
+                    {editing === u.uid && (
+                      <BadgePicker
+                        person={u}
+                        admin
+                        close={() => edit(null)}
+                        save={(badges) =>
+                          run(async () => {
+                            const result = await api("admin", {
+                              cmd: "badges",
+                              uid: u.uid,
+                              badges,
+                            });
+                            panel(result);
+                            edit(null);
+                            toast("徽章已更新");
+                            await sync();
+                          })
+                        }
+                      />
                     )}
-                  </div>
+                  </React.Fragment>
                 ))}
               </>
             )}

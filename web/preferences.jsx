@@ -1,3 +1,4 @@
+import { Badges } from "./badges.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -17,7 +18,7 @@ import {
 } from "lucide-react";
 import { Appearance } from "./desktop.jsx";
 import "./preferences.css";
-import {Palette} from "./material.jsx";
+import { Palette } from "./material.jsx";
 
 function Portrait({ me, avatar, toast }) {
   const input = useRef(null);
@@ -83,6 +84,7 @@ export function Preferences({
   open,
   more,
   onSave,
+  badgeEditor,
   typewriter,
   notify,
   hidden,
@@ -97,7 +99,10 @@ export function Preferences({
           <div className="pref-identity">
             <Portrait me={me} avatar={avatar} toast={toast} />
             <div>
-              <b>{me.nick}</b>
+              <b>
+                {me.nick}
+                <Badges person={me} />
+              </b>
               <small>
                 @{me.name} · {me.uid}
               </small>
@@ -140,13 +145,14 @@ export function Preferences({
             保存资料
           </button>
         </form>
+        {badgeEditor}
         <h3>聊天记录</h3>
         {archive}
       </div>
       <div className="pref-options">
         <h3>外观与操作</h3>
         <Appearance open={open} />
-<Palette/>
+        <Palette />
         <h3>聊天与通知</h3>
         <div className="pref-group">
           <label className="pref-toggle">

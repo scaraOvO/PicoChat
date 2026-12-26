@@ -45,7 +45,10 @@
       List {
         VStack(spacing: 10) {
           Avatar(p: p, size: 80)
-          Text(p.nick + " " + p.badge).font(.title2.bold())
+          HStack {
+            Text(p.nick).font(.title2.bold())
+            BadgeStrip(person: p, size: 24)
+          }
           Text("@" + p.name + " · " + String(p.uid)).foregroundStyle(.secondary)
           Text(p.bio)
         }.frame(maxWidth: .infinity).padding().listRowBackground(Color.clear)

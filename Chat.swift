@@ -134,7 +134,10 @@ struct Chat: View {
             }
           #endif
           VStack(alignment: .leading, spacing: 1) {
-            Text(s.title(r)).font(.headline).lineLimit(1)
+            HStack(spacing: 3) {
+              Text(s.title(r)).font(.headline).lineLimit(1)
+              if r.owner == nil { BadgeStrip(person: s.peer(r), size: 15) }
+            }
             Text(r.owner == nil ? s.peer(r).status : String(r.members.count) + " 人").font(
               .caption
             )

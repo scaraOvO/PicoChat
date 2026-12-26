@@ -5,7 +5,7 @@
   "main": "server.mjs",
   "scripts": {
     "test": "node test.mjs",
-    "build": "esbuild web/main.jsx --bundle --minify --loader:.png=dataurl --outfile=public/app.js",
+    "build": "esbuild web/main.jsx --bundle --minify --loader:.png=dataurl --loader:.svg=dataurl --outfile=public/app.js",
     "windows": "electron-packager windows PicoChat --platform=win32 --arch=x64 --electron-version=45.7.0 --out=dist --overwrite"
   },
   "keywords": [],

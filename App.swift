@@ -152,7 +152,7 @@ struct PersonRow: View {
       VStack(alignment: .leading) {
         HStack {
           Text(s.label(p))
-          Text(p.badge).foregroundStyle(.teal).font(.caption)
+          BadgeStrip(person: p)
         }
         Text("@" + p.name + " · " + String(p.uid)).foregroundStyle(.secondary).font(.caption)
       }
@@ -290,7 +290,7 @@ struct Root: View {
               }
               VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
-                  Text(s.title(r)).font(.headline).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                  Text(s.title(r)).font(.headline).lineLimit(1)
                   Spacer(minLength: 0)
                   if !friends && r.time > 0 {
                     let date = Date(timeIntervalSince1970: r.time / 1000)
@@ -487,9 +487,7 @@ struct Root: View {
                 VStack(alignment: .leading, spacing: 5) {
                   HStack {
                     Text(s.me.nick).font(.title2.bold()).lineLimit(1)
-                    if !s.me.badge.isEmpty {
-                      Text(s.me.badge).font(.caption).foregroundStyle(.tint)
-                    }
+                    BadgeStrip(person: s.me, size: 21)
                   }
                   Text("@" + s.me.name).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                   if !s.me.bio.isEmpty { Text(s.me.bio).font(.callout).lineLimit(2) }
@@ -507,6 +505,11 @@ struct Root: View {
               SocialHome(p: s.me).navigationTitle("我的名片").navigationBarTitleDisplayMode(.inline)
             } label: {
               Label("我的名片", systemImage: "qrcode")
+            }
+            NavigationLink {
+              MyBadges()
+            } label: {
+              Label("我的徽章", systemImage: "rosette")
             }
             MessageLibrary()
           }
@@ -898,6 +901,11 @@ struct Profile: View {
           NavigationLink("个人主页 · 好友码") { SocialHome(p: s.me) }
         #endif
         PersonRow(p: s.me)
+        NavigationLink {
+          MyBadges()
+        } label: {
+          Label("我的徽章", systemImage: "rosette")
+        }
         Text(s.me.email ?? "").foregroundStyle(.secondary)
         PhotosPicker(selection: $pic, matching: .images) {
           Label(pic == nil ? "头像" : "已选择", systemImage: "photo")
@@ -963,7 +971,6 @@ struct Profile: View {
 struct Admin: View {
   @Environment(Session.self) var s
   @State var panel: Dashboard?
-  @State var badge = ""
   @State var target: Person?
   var body: some View {
     List {
@@ -976,29 +983,28 @@ struct Admin: View {
         ForEach(p.people) { u in
           HStack {
             PersonRow(p: u)
+            Icon("rosette", "徽章") { target = u }.buttonStyle(.borderless)
             if u.admin != true {
-              Icon("rosette", "徽章") {
-                target = u
-                badge = u.badge
-              }
               Icon(u.banned == true ? "lock.open" : "lock", "停用或恢复") {
                 load(["cmd": "ban", "uid": u.uid])
-              }
+              }.buttonStyle(.borderless)
             }
           }
         }
       }
     }.onAppear { load([:]) }.sheet(item: $target) { p in
-      VStack(spacing: 18) {
-        TextField("徽章", text: $badge)
-        HStack {
-          Button("取消") { target = nil }
-          Button("保存") {
-            load(["cmd": "badge", "uid": p.uid, "badge": badge])
-            target = nil
-          }.buttonStyle(.borderedProminent)
+      NavigationStack {
+        BadgeChooser(
+          ids: PicoBadge.allCases.map(\.rawValue), selected: p.ownedBadges ?? [], admin: true
+        ) { ids in
+          let data = try await s.call("admin", ["cmd": "badges", "uid": p.uid, "badges": ids])
+          panel = try JSONDecoder().decode(Dashboard.self, from: data)
+          try await s.refresh()
+          target = nil
+        }.navigationTitle(p.nick + " · 徽章").toolbar {
+          ToolbarItem(placement: .cancellationAction) { Button("取消") { target = nil } }
         }
-      }.padding(24).presentationDetents([.medium])
+      }.presentationDetents([.medium, .large])
     }
   }
   func load(_ body: [String: Any]) {
@@ -1127,6 +1133,7 @@ enum PicoFeedback {
         VStack(alignment: .leading, spacing: 6) {
           HStack(spacing: 6) {
             Text(s.title(r)).font(.headline).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            if r.owner == nil { BadgeStrip(person: s.peer(r), size: 16) }
             if !friend && r.pref?.pin == true {
               Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.tint)
                 .accessibilityLabel("已置顶")
@@ -1296,3 +1303,98 @@ enum PicoFeedback {
     }
   }
 #endif
+
+private enum PicoBadge: String, CaseIterable {
+  case picodev, owner, tester, bot
+  var label: String {
+    switch self {
+    case .picodev: "PicoDev"
+    case .owner: "站长"
+    case .tester: "tester"
+    case .bot: "bot"
+    }
+  }
+  func image(_ size: CGFloat) -> some View {
+    Image("badge-" + rawValue).renderingMode(.original).resizable().scaledToFit().frame(
+      width: size, height: size
+    ).accessibilityLabel(label)
+  }
+}
+struct BadgeStrip: View {
+  let person: Person
+  var size: CGFloat = 18
+  var body: some View {
+    let ids =
+      person.wornBadges ?? PicoBadge.allCases.filter { $0.label == person.badge }.map(\.rawValue)
+    if !ids.isEmpty {
+      HStack(spacing: 2) {
+        ForEach(ids, id: \.self) { id in if let item = PicoBadge(rawValue: id) { item.image(size) }
+        }
+      }.fixedSize()
+    }
+  }
+}
+private struct MyBadges: View {
+  @Environment(Session.self) var s
+  @Environment(\.dismiss) private var dismiss
+  var body: some View {
+    BadgeChooser(ids: s.me.ownedBadges ?? [], selected: s.me.wornBadges ?? [], admin: false) {
+      ids in
+      try await s.modify("wearBadges", ["badges": ids])
+      dismiss()
+    }.id(s.me.ownedBadges).navigationTitle("我的徽章")
+  }
+}
+private struct BadgeChooser: View {
+  let ids: [String]
+  @State var selected: [String]
+  let admin: Bool
+  let save: ([String]) async throws -> Void
+  @State private var busy = false
+  @State private var error = ""
+  var body: some View {
+    List {
+      if ids.isEmpty {
+        Label("暂未获得徽章", systemImage: "rosette").foregroundStyle(.secondary)
+      } else {
+        Section(admin ? "拥有的徽章" : "佩戴的徽章") {
+          ForEach(ids, id: \.self) { id in
+            if let entry = PicoBadge(rawValue: id) {
+              Button {
+                if selected.contains(id) {
+                  selected.removeAll { $0 == id }
+                } else {
+                  selected.append(id)
+                }
+              } label: {
+                HStack(spacing: 14) {
+                  entry.image(42).accessibilityHidden(true)
+                  Text(entry.label).foregroundStyle(.primary)
+                  Spacer()
+                  Image(systemName: selected.contains(id) ? "checkmark.circle.fill" : "circle")
+                    .font(.title2).foregroundStyle(
+                      selected.contains(id) ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                }.contentShape(Rectangle())
+              }.buttonStyle(.plain).accessibilityAddTraits(selected.contains(id) ? .isSelected : [])
+            }
+          }
+        }.sensoryFeedback(.selection, trigger: selected)
+        if !admin { Button("全部摘下") { selected = [] } }
+      }
+      if !error.isEmpty { Text(error).foregroundStyle(.red) }
+    }.disabled(busy)
+      .toolbar {
+        if !ids.isEmpty {
+          ToolbarItem(placement: .confirmationAction) {
+            Button("保存") {
+              busy = true
+              Task { @MainActor in
+                defer { busy = false }
+                do { try await save(selected) } catch { self.error = error.localizedDescription }
+              }
+            }.disabled(busy)
+          }
+        }
+      }
+  }
+}

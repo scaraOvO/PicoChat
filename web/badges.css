@@ -1,0 +1,88 @@
+.insignia {
+  display: inline-flex;
+  vertical-align: middle;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: 5px;
+  white-space: nowrap;
+}
+.insignia img {
+  width: 1.26em;
+  height: 1.26em;
+  min-width: 17px;
+  min-height: 17px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+.home .insignia img {
+  width: 25px;
+  height: 25px;
+}
+.badge-picker {
+  margin: 10px 0 18px;
+  padding: 14px;
+  border-radius: 18px;
+  background: var(--pale);
+  color: inherit;
+}
+.badge-picker strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  margin-bottom: 10px;
+}
+.badge-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(82px, 1fr));
+  gap: 7px;
+}
+.badge-options button {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 4px 8px;
+  font-size: 13px;
+  background: var(--panel, white);
+  border: 1px solid transparent;
+}
+.badge-options button[aria-pressed="true"] {
+  background: var(--light);
+  border-color: var(--a);
+  color: var(--a);
+}
+.badge-options button img {
+  width: 40px;
+  height: 40px;
+}
+.badge-options button svg {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  width: 15px;
+  height: 15px;
+}
+.badge-buttons {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+}
+.badge-buttons button {
+  font-size: 13px;
+  padding: 7px 10px;
+}
+.badge-buttons button:last-child {
+  background: var(--a);
+  color: var(--on, white);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .badge-options button img {
+    transition: transform 0.2s;
+  }
+  .badge-options button[aria-pressed="true"] img {
+    transform: translateY(-2px) scale(1.08);
+  }
+}

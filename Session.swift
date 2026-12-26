@@ -33,6 +33,7 @@ struct Person: Codable, Identifiable {
   let uid: Int
   var id: Int { uid }
   var name = "", nick = "", avatar = "", badge = "", bio = "", status = ""
+  var ownedBadges: [String]?, wornBadges: [String]?
   var notes: [String: String]?
   var email: String?
   var admin: Bool?

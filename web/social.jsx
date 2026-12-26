@@ -1,3 +1,4 @@
+import { Badges } from "./badges.jsx";
 import { PlaceCard, PlacePicker } from "./places.jsx";
 import React, { useState as state, useEffect as effect, useRef } from "react";
 import {
@@ -537,7 +538,8 @@ export function Home({ pictures, p, me, avatar, room, label, add, run }) {
     <center className="home">
       {avatar(p)}
       <h2>
-        {p.nick} {p.badge}
+        {p.nick}
+        <Badges person={p} />
       </h2>
       <small>
         @{p.name} · {p.uid}

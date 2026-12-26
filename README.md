@@ -6,6 +6,17 @@ PicoChat 是一款支持 Web、Android、iOS、macOS 和 Windows 的即时通讯
 - **群聊**只显示正在输入的成员头像，最多叠放三个。群主和管理员可按权限管理成员。
 - **账号与记录**支持数字 UID、好友审批、头像、签名、徽章和带签名的 JSON 聊天备份。
 
+## SVG 徽章
+
+![PicoDev](Assets.xcassets/Badges/badge-picodev.imageset/picodev.svg)
+![站长](Assets.xcassets/Badges/badge-owner.imageset/owner.svg)
+![tester](Assets.xcassets/Badges/badge-tester.imageset/tester.svg)
+![bot](Assets.xcassets/Badges/badge-bot.imageset/bot.svg)
+
+- 管理员打开「管理后台」，点用户名旁的「徽章」或奖章图标，勾选后保存。取消勾选会收回该徽章并立即摘下。徽章仅作展示，不授予账号权限。
+- 用户在网页「个人设置 → 我的徽章」或 iOS「我 → 我的徽章」选择佩戴一枚、多枚或全部摘下，保存后跨设备同步。新授予的徽章默认不展示，其他用户仅能看到已佩戴的徽章。
+- v0.9 支持内置的四种图形，保留旧版同名文字徽章。网页和 iOS 共用仓库中的 SVG 资源。旧版客户端只显示首枚徽章的名称，管理操作请使用新版网页或 iOS。
+
 ## 界面和操作
 
 - 网页在个人设置、iOS 在「我 → 外观与主题」选择六种主题色、浅色或深色模式和紧凑排列。外观保存在本机。消息列表提供全部、未读、群聊三项筛选。置顶仍可在会话设置中操作。

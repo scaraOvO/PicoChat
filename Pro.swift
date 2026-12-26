@@ -658,7 +658,10 @@ struct ChatBubble: View {
     HStack(alignment: .bottom, spacing: 6) {
       VStack(alignment: .leading, spacing: 5) {
         if r.owner != nil && !mine && !joined {
-          Text(s.member(m.from, r)).font(.caption.bold()).foregroundStyle(.teal)
+          HStack(spacing: 3) {
+            Text(s.member(m.from, r)).font(.caption.bold()).foregroundStyle(.tint)
+            BadgeStrip(person: s.user(m.from), size: 15)
+          }
         }
         if let id = m.reply {
           Text(s.rows.first { $0.id == id }?.text ?? "原消息不可用").lineLimit(2).font(.caption).padding(

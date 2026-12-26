@@ -77,14 +77,44 @@ async function presence(uid) {
   const list = await rooms.find({ members: uid }).toArray();
   refresh(list.flatMap((r) => r.members));
 }
+const badgeNames = new Map([
+  ["picodev", "PicoDev"],
+  ["owner", "站长"],
+  ["tester", "tester"],
+  ["bot", "bot"],
+]);
+function checkedBadges(list) {
+  check(
+    Array.isArray(list) &&
+      list.length <= badgeNames.size &&
+      list.every((id) => badgeNames.has(id)) &&
+      new Set(list).size === list.length,
+    "徽章无效",
+    400,
+  );
+  return list;
+}
+// Legacy profiles have just one public label. Explicit empty arrays override it.
+function owned(u) {
+  return (
+    u.ownedBadges ??
+    [...badgeNames.keys()].filter((id) => badgeNames.get(id) === u.badge)
+  );
+}
+function wearing(u) {
+  const inventory = owned(u);
+  return (u.wornBadges ?? inventory).filter((id) => inventory.includes(id));
+}
 function profile(u) {
-  const { _id: uid, name, nick, avatar, badge, bio } = u;
+  const { _id: uid, name, nick, avatar, bio } = u;
+  const wornBadges = wearing(u);
   return {
     uid,
     name,
     nick,
     avatar,
-    badge,
+    badge: badgeNames.get(wornBadges[0]) ?? "",
+    wornBadges,
     bio,
     status:
       !u.banned && !u.invisible && [...sockets].some((s) => s.uid === uid)
@@ -222,7 +252,8 @@ app.post(
         admin,
         salt,
         password: await hash(p, salt),
-        badge: admin ? "站长" : "",
+        ownedBadges: admin ? ["owner"] : [],
+        wornBadges: admin ? ["owner"] : [],
         bio: "",
         avatar: "",
         notes: {},
@@ -320,6 +351,7 @@ async function action(op, b, u, token) {
       return {
         me: {
           ...profile(u),
+          ownedBadges: owned(u),
           email: u.email,
           admin: u.admin,
           invisible: u.invisible,
@@ -369,6 +401,21 @@ async function action(op, b, u, token) {
         );
       await requests.deleteOne({ _id });
       refresh([t, uid]);
+      return;
+    }
+    case "wearBadges": {
+      const wornBadges = checkedBadges(b.badges);
+      const ownedBadges = owned(u);
+      check(
+        wornBadges.every((id) => ownedBadges.includes(id)),
+        "尚未获得该徽章",
+      );
+      await users.updateOne(
+        { _id: uid },
+        { $set: { ownedBadges, wornBadges } },
+      );
+      await presence(uid);
+      refresh([uid]);
       return;
     }
     case "profile": {
@@ -571,19 +618,23 @@ async function action(op, b, u, token) {
     case "admin": {
       check(u.admin);
       if (b.cmd) {
-        const v = await target();
-        check(!v.admin);
+        const v = b.cmd === "badges" && t === uid ? u : await target();
         if (b.cmd === "ban") {
+          check(!v.admin);
           await users.updateOne({ _id: t }, { $set: { banned: !v.banned } });
           if (!v.banned) {
             await sessions.deleteMany({ uid: t });
             for (const s of sockets) if (s.uid === t) s.close(4001);
           }
         } else {
-          check(b.cmd === "badge");
+          check(b.cmd === "badges", "请升级客户端管理徽章", 400);
+          const ownedBadges = checkedBadges(b.badges);
+          const wornBadges = wearing(v).filter((id) =>
+            ownedBadges.includes(id),
+          );
           await users.updateOne(
             { _id: t },
-            { $set: { badge: str(b.badge, 12, 0) } },
+            { $set: { ownedBadges, wornBadges } },
           );
         }
         await presence(t);
@@ -592,6 +643,7 @@ async function action(op, b, u, token) {
       return {
         people: (await users.find().toArray()).map((v) => ({
           ...profile(v),
+          ownedBadges: owned(v),
           admin: v.admin,
           banned: !!v.banned,
         })),

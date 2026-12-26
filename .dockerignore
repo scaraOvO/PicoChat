@@ -16,3 +16,5 @@
 !public/status.js
 !metrics.mjs
 !public/status.css
+
+!Assets.xcassets/Badges/**
