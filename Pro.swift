@@ -347,6 +347,9 @@ struct ChatOptions: View {
           }.buttonStyle(.plain)
         }
       }
+      #if os(iOS)
+        WallOptions(room: r)
+      #endif
     }.onAppear { category = r.pref?.category ?? "" }
   }
 }
@@ -522,26 +525,69 @@ struct ChatBubble: View {
     }
   }
   var body: some View {
+    #if os(iOS)
+      if m.recalled == true {
+        let label =
+          m.recalledBy.map { ($0 == s.me.uid ? "我" : s.member($0, r)) + "撤回了一条消息" } ?? "消息已撤回"
+        Label(label, systemImage: "arrow.uturn.backward").font(.caption).foregroundStyle(.secondary)
+          .padding(.horizontal, 12).padding(.vertical, 6).background(.thinMaterial, in: Capsule())
+          .frame(maxWidth: .infinity)
+      } else {
+        messageBody
+      }
+    #else
+      messageBody
+    #endif
+  }
+  @ViewBuilder private var messageBody: some View {
     if let target = m.pat, m.recalled != true {
       let sender = mine ? "我" : s.member(m.from, r)
       let recipient = target == m.from ? "自己" : target == s.me.uid ? "我" : s.member(target, r)
-      HStack(spacing: 5) {
-        Image(systemName: "hand.tap.fill")
-        Text("\(sender) 拍了拍 \(recipient)").multilineTextAlignment(.center)
-        if let reactions = m.reactions, !reactions.isEmpty {
-          Text(reactions.values.sorted().joined())
-        }
-      }.font(.caption).foregroundStyle(.secondary)
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 15))
-        .contextMenu { menu }
-        .frame(maxWidth: .infinity, alignment: .center)
-        .accessibilityElement(children: .combine)
+      VStack(spacing: 4) {
+        HStack(spacing: 5) {
+          Image(systemName: "hand.tap.fill")
+          Text("\(sender) 拍了拍 \(recipient)").multilineTextAlignment(.center)
+          #if os(macOS)
+            if let reactions = m.reactions, !reactions.isEmpty {
+              Text(reactions.values.sorted().joined())
+            }
+          #endif
+        }.font(.caption).foregroundStyle(.secondary)
+          .padding(.horizontal, 12).padding(.vertical, 6)
+          .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 15))
+          .contextMenu { menu }
+          .frame(maxWidth: .infinity, alignment: .center)
+          .accessibilityElement(children: .combine)
+        #if os(iOS)
+          reactionBar
+        #endif
+      }
     } else {
       ordinaryMessage
     }
 
   }
+  #if os(iOS)
+    @ViewBuilder private var reactionBar: some View {
+      if let items = m.reactions, !items.isEmpty {
+        let counts = Dictionary(grouping: items.values, by: { $0 })
+        HStack(spacing: 4) {
+          ForEach(counts.keys.sorted(), id: \.self) { emoji in
+            Button {
+              action("react", ["emoji": emoji])
+            } label: {
+              HStack(spacing: 3) {
+                Text(emoji)
+                if let count = counts[emoji]?.count, count > 1 {
+                  Text(String(count)).font(.caption.bold()).contentTransition(.numericText())
+                }
+              }.padding(.horizontal, 8).padding(.vertical, 4).modifier(GlassBar())
+            }.buttonStyle(.plain)
+          }
+        }
+      }
+    }
+  #endif
   private var ordinaryMessage: some View {
     HStack(alignment: .bottom) {
       if mine {
@@ -560,136 +606,162 @@ struct ChatBubble: View {
           ).onTapGesture(count: 2) { pat(m.from) }.accessibilityLabel("双击拍一拍")
         #endif
       }
-      VStack(alignment: .leading, spacing: 5) {
-        if r.owner != nil && !mine && !joined {
-          Text(s.member(m.from, r)).font(.caption.bold()).foregroundStyle(.teal)
-        }
-        if let id = m.reply {
-          Text(s.rows.first { $0.id == id }?.text ?? "原消息不可用").lineLimit(2).font(.caption).padding(
-            6
-          ).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-        }
-        #if os(iOS)
-          if let w = m.widget {
-            WidgetBubble(w: w, m: m, r: r)
-          } else if m.box == nil, let file = m.file {
-            MediaView(media: file, room: r.id)
-          }
-          if let secret = m.spoiler {
-            Button {
-              withAnimation { showing.toggle() }
-            } label: {
-              if showing { Text(secret) } else { Label("点击查看剧透", systemImage: "eye.slash") }
-            }.onChange(of: m.edited) { showing = false }
-          }
-          if m.edited != nil { Text("已编辑").font(.caption2).foregroundStyle(.secondary) }
-        #else
-          if let file = m.file { MediaView(media: file, room: r.id) }
-        #endif
-        if m.burn == true && m.consumed != true {
-          Button("🔥 点击查看") {
-            s.run {
-              let v = try await s.json("message", ["room": r.id, "mid": m.id, "cmd": "open"])
-              if let text = v["text"] as? String { open(text) }
-            }
-          }
-        } else {
-          #if os(iOS)
-            if m.box != nil {
-              Button("打开密聊", systemImage: "lock.shield", action: secretChat)
-            } else if m.links?.first?.only != true && m.spoiler == nil && m.widget == nil
-              && !(bare && m.file != nil && m.text == "📎 " + (m.file?.name ?? ""))
-            {
-              if emojiOnly && m.text.count <= 4
-                && m.text.allSatisfy({ UIImage(named: emojiKey($0)) != nil })
-              {
-                HStack(spacing: 3) {
-                  ForEach(Array(m.text.enumerated()), id: \.offset) { _, symbol in
-                    Image(emojiKey(symbol)).resizable().scaledToFit().frame(width: 42, height: 42)
-                  }
-                }.accessibilityElement(children: .ignore).accessibilityLabel(m.text)
-              } else {
-                Text(m.text).font(emojiOnly ? .largeTitle : .body)
-              }
-            }
-          #else
-            if m.links?.first?.only != true { Text(m.text) }
-          #endif
-          ForEach(Array((m.links ?? []).enumerated()), id: \.element.url) { i, item in
-            MessageCard(item: item, room: r.id, mid: m.id, index: i)
-          }
-        }
-        if let items = m.options {
-          ForEach(items.indices, id: \.self) { i in
-            Button {
-              action("vote", ["index": i])
-            } label: {
-              HStack {
-                Image(
-                  systemName: m.votes?[String(s.me.uid)] == i ? "checkmark.circle.fill" : "circle")
-                Text(items[i])
-                Text(String(m.votes?.values.filter { $0 == i }.count ?? 0))
-              }
-            }.buttonStyle(.bordered)
-          }
-        }
-        if let reactions = m.reactions, !reactions.isEmpty {
-          Text(reactions.values.sorted().joined()).font(.callout)
-        }
-        HStack(spacing: 5) {
-          if m.pinned == true { Image(systemName: "pin.fill") }
-          if m.star == true { Image(systemName: "star.fill") }
-          if m.mentions?.contains(where: { $0 == 0 || $0 == s.me.uid }) == true {
-            Text("@你").foregroundStyle(.orange)
-          }
-          Text(Date(timeIntervalSince1970: (m.time ?? 0) / 1000), style: .time)
-          if mine {
-            #if os(iOS)
-              Image(
-                systemName: receipt == "已读"
-                  ? "checkmark.circle.fill" : receipt == "已送达" ? "checkmark.circle" : "checkmark"
-              )
-              .foregroundStyle(receipt == "已读" ? Color.accentColor : Color.secondary)
-              .accessibilityLabel(receipt)
-            #else
-              Text(receipt)
-            #endif
-          }
-        }.font(.caption2).foregroundStyle(.secondary)
-      }.padding(bare ? 0 : 11).modifier(
-        MessageGlass(outgoing: mine, bare: bare, backdrop: r.pref?.background)
-      )
-      .contentShape(Rectangle()).onTapGesture(count: 2) {
-        if m.burn != true && m.recalled != true { action("react", ["emoji": "👍"]) }
-      }
       #if os(iOS)
-        .messageMenu(useSnapshot: m.box == nil && m.file?.mime.hasPrefix("image/") == true) {
-          menu
-        } preview: {
-          VStack(alignment: .leading, spacing: 8) {
-            Text(s.label(s.user(m.from))).font(.caption.bold()).foregroundStyle(.secondary)
-            Text(m.text).lineLimit(10)
-          }.padding(18).frame(maxWidth: 320, alignment: .leading).modifier(
-            MessageGlass(outgoing: mine, backdrop: r.pref?.background)
-          ).onAppear { PicoFeedback.tap() }
-        }
+        VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+          content
+          reactionBar
+        }.animation(.spring(duration: 0.26), value: m.reactions)
       #else
-        .contextMenu { menu }
-      #endif
-      #if os(iOS)
-        .sheet(isPresented: $editing) {
-          NavigationStack {
-            TextEditor(text: $replacement).padding().navigationTitle("编辑消息").toolbar {
-              Button("保存") {
-                action("edit", ["text": replacement, "edited": originalEdit])
-                editing = false
-              }.disabled(replacement.isEmpty)
-            }
-          }.presentationDetents([.medium, .large])
-        }
+        content
       #endif
       if !mine { Spacer(minLength: 45) }
     }
+  }
+  private var stamp: some View {
+    HStack(spacing: 5) {
+      if m.pinned == true { Image(systemName: "pin.fill") }
+      if m.star == true { Image(systemName: "star.fill") }
+      if m.mentions?.contains(where: { $0 == 0 || $0 == s.me.uid }) == true {
+        Text("@你").foregroundStyle(.orange)
+      }
+      Text(Date(timeIntervalSince1970: (m.time ?? 0) / 1000), style: .time)
+      if mine {
+        #if os(iOS)
+          Image(
+            systemName: receipt == "已读"
+              ? "checkmark.circle.fill" : receipt == "已送达" ? "checkmark.circle" : "checkmark"
+          )
+          .foregroundStyle(receipt == "已读" ? Color.accentColor : Color.secondary)
+          .accessibilityLabel(receipt)
+        #else
+          Text(receipt)
+        #endif
+      }
+    }.font(.caption2).foregroundStyle(.secondary)
+  }
+  private var content: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      if r.owner != nil && !mine && !joined {
+        Text(s.member(m.from, r)).font(.caption.bold()).foregroundStyle(.teal)
+      }
+      if let id = m.reply {
+        Text(s.rows.first { $0.id == id }?.text ?? "原消息不可用").lineLimit(2).font(.caption).padding(
+          6
+        ).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+      }
+      #if os(iOS)
+        if let w = m.widget {
+          WidgetBubble(w: w, m: m, r: r)
+        } else if m.box == nil, let file = m.file {
+          MediaView(media: file, room: r.id)
+        }
+        if let secret = m.spoiler {
+          Button {
+            withAnimation { showing.toggle() }
+          } label: {
+            if showing { Text(secret) } else { Label("点击查看剧透", systemImage: "eye.slash") }
+          }.onChange(of: m.edited) { showing = false }
+        }
+        if m.edited != nil { Text("已编辑").font(.caption2).foregroundStyle(.secondary) }
+      #else
+        if let file = m.file { MediaView(media: file, room: r.id) }
+      #endif
+      #if os(iOS)
+        let allowBurn = false
+      #else
+        let allowBurn = true
+      #endif
+      if allowBurn && m.burn == true && m.consumed != true {
+        Button("🔥 点击查看") {
+          s.run {
+            let v = try await s.json("message", ["room": r.id, "mid": m.id, "cmd": "open"])
+            if let text = v["text"] as? String { open(text) }
+          }
+        }
+      } else {
+        #if os(iOS)
+          if m.box != nil || m.burn == true {
+            Text("此类消息暂不可用")
+          } else if m.links?.first?.only != true && m.spoiler == nil && m.widget == nil
+            && !(bare && m.file != nil && m.text == "📎 " + (m.file?.name ?? ""))
+          {
+            if emojiOnly && m.text.count <= 4
+              && m.text.allSatisfy({ UIImage(named: emojiKey($0)) != nil })
+            {
+              HStack(spacing: 3) {
+                ForEach(Array(m.text.enumerated()), id: \.offset) { _, symbol in
+                  Image(emojiKey(symbol)).resizable().scaledToFit().frame(width: 42, height: 42)
+                }
+              }.accessibilityElement(children: .ignore).accessibilityLabel(m.text)
+            } else {
+              Text(m.text).font(emojiOnly ? .largeTitle : .body)
+            }
+          }
+        #else
+          if m.links?.first?.only != true { Text(m.text) }
+        #endif
+        ForEach(Array((m.links ?? []).enumerated()), id: \.element.url) { i, item in
+          MessageCard(item: item, room: r.id, mid: m.id, index: i)
+        }
+      }
+      if let items = m.options {
+        ForEach(items.indices, id: \.self) { i in
+          Button {
+            action("vote", ["index": i])
+          } label: {
+            HStack {
+              Image(
+                systemName: m.votes?[String(s.me.uid)] == i ? "checkmark.circle.fill" : "circle")
+              Text(items[i])
+              Text(String(m.votes?.values.filter { $0 == i }.count ?? 0))
+            }
+          }.buttonStyle(.bordered)
+        }
+      }
+      #if os(macOS)
+        if let reactions = m.reactions, !reactions.isEmpty {
+          Text(reactions.values.sorted().joined()).font(.callout)
+        }
+        stamp
+      #else
+        stamp.hidden().accessibilityHidden(true)
+      #endif
+    }
+    #if os(iOS)
+      .overlay(alignment: .bottomTrailing) { stamp }
+    #endif
+    .padding(bare ? 0 : 11).modifier(
+      MessageGlass(outgoing: mine, bare: bare, backdrop: r.pref?.background)
+    )
+    .contentShape(Rectangle()).onTapGesture(count: 2) {
+      if m.burn != true && m.recalled != true { action("react", ["emoji": "👍"]) }
+    }
+    #if os(iOS)
+      .messageMenu(useSnapshot: m.box == nil && m.file?.mime.hasPrefix("image/") == true) {
+        menu
+      } preview: {
+        VStack(alignment: .leading, spacing: 8) {
+          Text(s.label(s.user(m.from))).font(.caption.bold()).foregroundStyle(.secondary)
+          Text(m.text).lineLimit(10)
+        }.padding(18).frame(maxWidth: 320, alignment: .leading).modifier(
+          MessageGlass(outgoing: mine, backdrop: r.pref?.background)
+        ).onAppear { PicoFeedback.tap() }
+      }
+    #else
+      .contextMenu { menu }
+    #endif
+    #if os(iOS)
+      .sheet(isPresented: $editing) {
+        NavigationStack {
+          TextEditor(text: $replacement).padding().navigationTitle("编辑消息").toolbar {
+            Button("保存") {
+              action("edit", ["text": replacement, "edited": originalEdit])
+              editing = false
+            }.disabled(replacement.isEmpty)
+          }
+        }.presentationDetents([.medium, .large])
+      }
+    #endif
   }
   @ViewBuilder var menu: some View {
     if m.recalled != true {
@@ -863,3 +935,129 @@ struct MessageLibrary: View {
 
   }
 }
+
+#if os(iOS)
+  private func loadWall(_ session: Session, _ room: String, _ key: String) async throws -> UIImage {
+    let result = try await session.json("download", ["room": room, "key": key])
+    guard let data = result["data"] as? String, let bytes = Data(base64Encoded: data),
+      let image = UIImage(data: bytes)
+    else { throw Failure(errorDescription: "背景图片不可用") }
+    return image
+  }
+  struct WallPhoto: View {
+    @Environment(Session.self) var s
+    let room: String, key: String
+    @State private var image: UIImage?
+    var body: some View {
+      GeometryReader { geo in
+        if let image {
+          Image(uiImage: image).resizable().scaledToFill().frame(
+            width: geo.size.width, height: geo.size.height
+          ).clipped().transition(.opacity)
+        }
+      }.task(id: key) {
+        let value = try? await loadWall(s, room, key)
+        if !Task.isCancelled { withAnimation { image = value } }
+      }
+    }
+  }
+  struct WallPrompt: View {
+    @Environment(Session.self) var s
+    let room: String, offer: WallOffer
+    @State private var photo: UIImage?
+    @State private var preview = false
+    @State private var retries = 0
+    @State private var failed = false
+    func reply(_ cmd: String) {
+      s.run { try await s.modify("wallpaper", ["room": room, "offer": offer.id, "cmd": cmd]) }
+    }
+    var body: some View {
+      HStack(spacing: 10) {
+        if let photo {
+          Button {
+            preview = true
+          } label: {
+            Image(uiImage: photo).resizable().scaledToFill().frame(width: 44, height: 44).clipShape(
+              RoundedRectangle(cornerRadius: 12))
+          }.accessibilityLabel("预览背景")
+        } else if failed {
+          Button("重试") { retries += 1 }
+        } else {
+          ProgressView()
+        }
+        Text("好友邀请你使用同款背景").font(.subheadline)
+        Spacer()
+        Button("拒绝") { reply("decline") }.foregroundStyle(.secondary)
+        Button("接受") { reply("accept") }.buttonStyle(.borderedProminent).disabled(photo == nil)
+      }.padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22)).padding(
+        .horizontal, 10
+      )
+      .task(id: retries) {
+        failed = false
+        photo = try? await loadWall(s, room, offer.key)
+        failed = photo == nil
+      }
+      .sheet(isPresented: $preview) {
+        if let photo {
+          Image(uiImage: photo).resizable().scaledToFit().presentationDragIndicator(.visible)
+        }
+      }
+    }
+  }
+  private struct WallOptions: View {
+    @Environment(Session.self) var s
+    let room: Room
+    @State private var selection: PhotosPickerItem?
+    @State private var busy = false
+    var current: Room { s.rooms.first { $0.id == room.id } ?? room }
+    var body: some View {
+      PhotosPicker(selection: $selection, matching: .images) {
+        HStack {
+          Label("上传聊天背景", systemImage: "photo.badge.plus")
+          Spacer()
+          if busy {
+            ProgressView()
+          } else if let key = current.wallpaper {
+            WallPhoto(room: room.id, key: key).id(key).frame(width: 52, height: 38).clipShape(
+              RoundedRectangle(cornerRadius: 9))
+          }
+        }
+      }.disabled(busy).onChange(of: selection) {
+        guard let selection else { return }
+        busy = true
+        s.run {
+          defer {
+            busy = false
+            self.selection = nil
+          }
+          let media = try await selection.pickedMedia()
+          let file = try await s.upload(media.jpeg(maxPixel: 2048), "background.jpg")
+          try await s.modify("wallpaper", ["room": room.id, "key": file.key, "cmd": "set"])
+        }
+      }
+      if let key = current.wallpaper {
+        if current.owner == nil {
+          if let offer = current.wallOffer {
+            if offer.from == s.me.uid {
+              Button("取消共享邀请") {
+                s.run {
+                  try await s.modify(
+                    "wallpaper", ["room": room.id, "offer": offer.id, "cmd": "cancel"])
+                }
+              }
+            }
+          } else {
+            Button {
+              s.run {
+                try await s.modify("wallpaper", ["room": room.id, "key": key, "cmd": "offer"])
+              }
+            } label: {
+              Label("邀请好友使用此背景", systemImage: "person.2")
+            }
+          }
+        }
+        Button("恢复默认背景") { s.pref(current, ["background": ""]) }
+      }
+    }
+  }
+#endif

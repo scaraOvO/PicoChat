@@ -72,6 +72,12 @@ struct Chat: View {
     VStack(spacing: 0) {
       if !expanded {
         if filtering { searchPanel }
+        #if os(iOS)
+          if let offer = r.wallOffer, offer.from != s.me.uid {
+            WallPrompt(room: r.id, offer: offer).id(offer.id).transition(
+              .move(edge: .top).combined(with: .opacity))
+          }
+        #endif
         if let text = r.announcement, !text.isEmpty {
           Label(text, systemImage: "megaphone").font(.caption).lineLimit(3).padding(6)
         }
@@ -79,163 +85,173 @@ struct Chat: View {
         if !filtering && !writers.isEmpty { typingPanel }
       }
       composer
-    }.background(Color(pico: r.pref?.background).opacity(0.35))
-      .navigationTitle(s.title(r))
-      #if os(iOS)
-        .background {
-          if r.pref?.background?.isEmpty != false {
-            LinearGradient(
-              colors: [Color.teal.opacity(0.055), Color(uiColor: .systemGroupedBackground)],
-              startPoint: .topLeading, endPoint: .bottomTrailing
-            ).ignoresSafeArea()
+    }
+    #if os(iOS)
+      .background(Color(pico: r.pref?.background).opacity(r.wallpaper == nil ? 0.35 : 0)).animation(
+        .smooth(duration: 0.25), value: r.wallOffer)
+    #else
+      .background(Color(pico: r.pref?.background).opacity(0.35))
+    #endif
+    .navigationTitle(s.title(r))
+    #if os(iOS)
+      .background {
+        if let key = r.wallpaper {
+          WallPhoto(room: r.id, key: key).id(key).overlay(
+            Color(uiColor: .systemBackground).opacity(0.18)
+          ).ignoresSafeArea().allowsHitTesting(false)
+        } else if r.pref?.background?.isEmpty != false {
+          LinearGradient(
+            colors: [Color.teal.opacity(0.055), Color(uiColor: .systemGroupedBackground)],
+            startPoint: .topLeading, endPoint: .bottomTrailing
+          ).ignoresSafeArea()
+        }
+      }
+      .navigationBarTitleDisplayMode(.inline)
+    #endif
+    .animation(.easeInOut(duration: 0.22), value: privacy)
+    .toolbar {
+      ToolbarItem(placement: .principal) {
+        HStack(spacing: 8) {
+          if r.owner == nil {
+            #if os(iOS)
+              ProfileAvatar(person: s.peer(r), size: 28) { sendBody(["pat": s.peer(r).uid]) }
+                .rotationEffect(.degrees(s.shaken == nil ? 0 : 18)).animation(
+                  .spring(duration: 0.25), value: s.shaken)
+            #else
+              Avatar(p: s.peer(r), size: 23).rotationEffect(.degrees(s.shaken == nil ? 0 : 18))
+                .animation(.spring(duration: 0.25, bounce: 0.7), value: s.shaken).onTapGesture(
+                  count: 2
+                ) { sendBody(["pat": s.peer(r).uid]) }
+            #endif
           }
-        }
-        .navigationBarTitleDisplayMode(.inline)
-      #endif
-      .animation(.easeInOut(duration: 0.22), value: privacy)
-      .toolbar {
-        ToolbarItem(placement: .principal) {
-          HStack(spacing: 8) {
-            if r.owner == nil {
-              #if os(iOS)
-                ProfileAvatar(person: s.peer(r), size: 28) { sendBody(["pat": s.peer(r).uid]) }
-                  .rotationEffect(.degrees(s.shaken == nil ? 0 : 18)).animation(
-                    .spring(duration: 0.25), value: s.shaken)
-              #else
-                Avatar(p: s.peer(r), size: 23).rotationEffect(.degrees(s.shaken == nil ? 0 : 18))
-                  .animation(.spring(duration: 0.25, bounce: 0.7), value: s.shaken).onTapGesture(
-                    count: 2
-                  ) { sendBody(["pat": s.peer(r).uid]) }
-              #endif
+          #if os(iOS)
+            if r.owner != nil {
+              Button(action: settings) { RoomPortrait(room: r, size: 32) }.accessibilityLabel(
+                "群详情")
             }
-            #if os(iOS)
-              if r.owner != nil {
-                Button(action: settings) { RoomPortrait(room: r, size: 32) }.accessibilityLabel(
-                  "群详情")
-              }
-            #endif
-            VStack(alignment: .leading, spacing: 1) {
-              Text(s.title(r)).font(.headline).lineLimit(1)
-              Text(r.owner == nil ? s.peer(r).status : String(r.members.count) + " 人").font(
-                .caption
-              )
-              .foregroundStyle(.secondary)
-            }
-          }.padding(.horizontal, 6)
-        }
-        ToolbarItemGroup {
-          if !expanded { Icon("magnifyingglass", "搜索") { withAnimation { filtering.toggle() } } }
-          Icon("ellipsis.circle", "会话设置", settings)
-        }
+          #endif
+          VStack(alignment: .leading, spacing: 1) {
+            Text(s.title(r)).font(.headline).lineLimit(1)
+            Text(r.owner == nil ? s.peer(r).status : String(r.members.count) + " 人").font(
+              .caption
+            )
+            .foregroundStyle(.secondary)
+          }
+        }.padding(.horizontal, 6)
       }
-      .sheet(
-        isPresented: Binding(
-          get: { !sheet.isEmpty },
-          set: {
-            if !$0 {
-              sheet = ""
-              revealed = ""
-            }
-          })
-      ) {
-        NavigationStack {
-          panel.navigationTitle(sheet)
-            #if os(iOS)
-              .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-              ToolbarItem(placement: .cancellationAction) {
-                Icon("xmark", "关闭") {
-                  sheet = ""
-                  revealed = ""
-                }
+      ToolbarItemGroup {
+        if !expanded { Icon("magnifyingglass", "搜索") { withAnimation { filtering.toggle() } } }
+        Icon("ellipsis.circle", "会话设置", settings)
+      }
+    }
+    .sheet(
+      isPresented: Binding(
+        get: { !sheet.isEmpty },
+        set: {
+          if !$0 {
+            sheet = ""
+            revealed = ""
+          }
+        })
+    ) {
+      NavigationStack {
+        panel.navigationTitle(sheet)
+          #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+          #endif
+          .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+              Icon("xmark", "关闭") {
+                sheet = ""
+                revealed = ""
               }
             }
-        }
-        #if os(iOS)
-          .presentationDetents(halfPanel ? [.medium, .large] : [.large])
-          .presentationDragIndicator(halfPanel ? .visible : .automatic)
-          .presentationBackground(halfPanel ? Material.regular : Material.thick)
-          .presentationCornerRadius(halfPanel ? 32 : nil)
-        #endif
-        .overlay(alignment: .bottom) { Feedback() }
-        #if os(macOS)
-          .frame(width: 440, height: 470)
-        #endif
+          }
       }
       #if os(iOS)
-        .alert("草稿仍受保护", isPresented: $protectionNotice) {
-          Button("好", role: .cancel) {}
-        } message: {
-          Text("清空粘贴或敏感内容，或取消剧透、定时和阅后即焚后，可恢复实时输入。")
-        }
+        .presentationDetents(halfPanel ? [.medium, .large] : [.large])
+        .presentationDragIndicator(halfPanel ? .visible : .automatic)
+        .presentationBackground(halfPanel ? Material.regular : Material.thick)
+        .presentationCornerRadius(halfPanel ? 32 : nil)
       #endif
-      .onChange(of: phase) { _, p in
-        if p != .active && sheet == "阅后即焚" {
-          revealed = ""
-          sheet = ""
-        }
+      .overlay(alignment: .bottom) { Feedback() }
+      #if os(macOS)
+        .frame(width: 440, height: 470)
+      #endif
+    }
+    #if os(iOS)
+      .alert("草稿仍受保护", isPresented: $protectionNotice) {
+        Button("好", role: .cancel) {}
+      } message: {
+        Text("清空粘贴或敏感内容，或取消剧透和定时后，可恢复实时输入。")
       }
-      .onChange(of: photos) { if !photos { s.typing("", in: r) } }
-      .onChange(of: filtering) {
-        if filtering {
-          s.run { while s.hasMore && !s.loadingOlder && s.selected == r.id { try await s.older() } }
-        }
+    #endif
+    .onChange(of: phase) { _, p in
+      if p != .active && sheet == "阅后即焚" {
+        revealed = ""
+        sheet = ""
       }
-      .onChange(of: draft) { _, v in
-        #if os(iOS)
-          if v.isEmpty { pasted = false }
-        #endif
-        if committing && v.isEmpty {
-          committing = false
-          return
-        }
+    }
+    .onChange(of: photos) { if !photos { s.typing("", in: r) } }
+    .onChange(of: filtering) {
+      if filtering {
+        s.run { while s.hasMore && !s.loadingOlder && s.selected == r.id { try await s.older() } }
+      }
+    }
+    .onChange(of: draft) { _, v in
+      #if os(iOS)
+        if v.isEmpty { pasted = false }
+      #endif
+      if committing && v.isEmpty {
         committing = false
-        if r.owner == nil && sensitive(v) {
-          protect()
-          return
-        }
-        if !privacy || r.owner != nil { s.typing(v, in: r, position: caret == 0 ? nil : caret) }
+        return
       }
-      .onDisappear {
-        if expanded { toggleEditor() }
-        s.typing("", in: r)
+      committing = false
+      if r.owner == nil && sensitive(v) {
+        protect()
+        return
       }
-      .fileImporter(isPresented: $picker, allowedContentTypes: [.data]) { result in
-        s.run {
-          let url = try result.get()
-          let access = url.startAccessingSecurityScopedResource()
-          defer { if access { url.stopAccessingSecurityScopedResource() } }
-          let data = try Data(contentsOf: url, options: .mappedIfSafe)
-          file = try await s.upload(data, url.lastPathComponent)
-        }
+      if !privacy || r.owner != nil { s.typing(v, in: r, position: caret == 0 ? nil : caret) }
+    }
+    .onDisappear {
+      if expanded { toggleEditor() }
+      s.typing("", in: r)
+    }
+    .fileImporter(isPresented: $picker, allowedContentTypes: [.data]) { result in
+      s.run {
+        let url = try result.get()
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        file = try await s.upload(data, url.lastPathComponent)
       }
-      .photosPicker(
-        isPresented: $photos, selection: $photo, matching: .any(of: [.images, .videos]),
-        preferredItemEncoding: .current
-      )
-      .task(id: photo) {
-        guard let item = photo else { return }
-        defer { if photo == item { photo = nil } }
-        do {
-          let media = try await item.pickedMedia()
-          try Task.checkCancellation()
-          let uploaded = try await s.upload(media.data, media.name)
-          try Task.checkCancellation()
-          file = uploaded
-        } catch { if !Task.isCancelled { s.error = error.localizedDescription } }
-      }
-      .task(id: sticker) {
-        guard let item = sticker else { return }
-        defer { if sticker == item { sticker = nil } }
-        do {
-          let media = try await item.pickedMedia()
-          try Task.checkCancellation()
-          _ = try await s.upload(media.data, media.name, sticker: true)
-          try await s.refresh()
-        } catch { if !Task.isCancelled { s.error = error.localizedDescription } }
-      }
-      .sensoryFeedback(.impact, trigger: s.shaken) { _, v in v == s.me.uid }
+    }
+    .photosPicker(
+      isPresented: $photos, selection: $photo, matching: .any(of: [.images, .videos]),
+      preferredItemEncoding: .current
+    )
+    .task(id: photo) {
+      guard let item = photo else { return }
+      defer { if photo == item { photo = nil } }
+      do {
+        let media = try await item.pickedMedia()
+        try Task.checkCancellation()
+        let uploaded = try await s.upload(media.data, media.name)
+        try Task.checkCancellation()
+        file = uploaded
+      } catch { if !Task.isCancelled { s.error = error.localizedDescription } }
+    }
+    .task(id: sticker) {
+      guard let item = sticker else { return }
+      defer { if sticker == item { sticker = nil } }
+      do {
+        let media = try await item.pickedMedia()
+        try Task.checkCancellation()
+        _ = try await s.upload(media.data, media.name, sticker: true)
+        try await s.refresh()
+      } catch { if !Task.isCancelled { s.error = error.localizedDescription } }
+    }
+    .sensoryFeedback(.impact, trigger: s.shaken) { _, v in v == s.me.uid }
   }
   var searchPanel: some View {
     VStack {
@@ -300,7 +316,7 @@ struct Chat: View {
                   }
                 #endif
                 ChatBubble(
-                  m: m, r: r, joined: joined, quote: { quote = $0 },
+                  m: m, r: r, joined: joined && !breakAfterNotice(i, list), quote: { quote = $0 },
                   forward: {
                     forwarded = $0
                     sheet = "转发"
@@ -404,10 +420,18 @@ struct Chat: View {
       NSApp.keyWindow?.makeFirstResponder(nil)
     #endif
   }
+  private func breakAfterNotice(_ i: Int, _ list: [Message]) -> Bool {
+    #if os(iOS)
+      return i > 0 && list[i - 1].recalled == true
+    #else
+      return false
+    #endif
+  }
   private var blankChatArea: some View {
-    Color.clear.contentShape(Rectangle()).onLongPressGesture {
-      if r.owner == nil { sheet = "碰一碰" }
-    }
+    Color.clear.contentShape(Rectangle())
+      #if os(macOS)
+        .onLongPressGesture { if r.owner == nil { sheet = "碰一碰" } }
+      #endif
   }
   @ViewBuilder private var typingPanel: some View {
     if let id = writers.first,
@@ -497,18 +521,13 @@ struct Chat: View {
       HStack(spacing: 14) {
         Menu {
           #if os(iOS)
-            Button("密聊", systemImage: "lock.shield") {
-              s.typing("", in: r)
-              sheet = "密聊"
-            }
-            if r.owner == nil { Button("碰一碰", systemImage: "hand.tap") { sheet = "碰一碰" } }
             Button("剧透", systemImage: "eye.slash") {
               clear()
               spoiler = true
               protect()
             }
             Button("语音", systemImage: "mic") { sheet = "语音" }
-            Button("实时共写", systemImage: "square.and.pencil") { sheet = "实时共写" }
+
             Button("一起听", systemImage: "music.note") { sheet = "一起听" }
             Button("好友名片", systemImage: "person.crop.rectangle") { sheet = "好友名片" }
             Button("聊天小组件", systemImage: "square.grid.2x2") { sheet = "聊天小组件" }
@@ -522,13 +541,16 @@ struct Chat: View {
             spoiler = false
             picker = true
           }
-          Button("表情包", systemImage: "face.smiling") { sheet = "表情包" }
+          #if os(macOS)
+            Button("表情包", systemImage: "face.smiling") { sheet = "表情包" }
+
+            Button("阅后即焚", systemImage: "flame") {
+              spoiler = false
+              burn = true
+              protect()
+            }
+          #endif
           Button("定时发送", systemImage: "clock") { sheet = "定时发送" }
-          Button("阅后即焚", systemImage: "flame") {
-            spoiler = false
-            burn = true
-            protect()
-          }
           if r.owner != nil {
             Button("发起投票", systemImage: "chart.bar") { sheet = "发起投票" }
             Menu("提醒成员") {
@@ -965,11 +987,11 @@ private struct InvitePeople: View {
           Picker("类型", selection: $mode) {
             Text("贴纸").tag(0)
             Text("Emoji").tag(1)
-          }.pickerStyle(.segmented)
+          }.pickerStyle(.segmented).sensoryFeedback(.selection, trigger: mode)
           PhotosPicker(selection: $selection, matching: .images) {
             Image(systemName: "plus.circle.fill").font(.title2)
           }.accessibilityLabel("添加表情")
-        }.padding(.horizontal)
+        }.padding(7).modifier(GlassBar()).padding(.horizontal)
         if mode == 0 {
           let stickers = (s.me.stickers ?? []).reversed().filter {
             query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
@@ -1069,7 +1091,9 @@ private struct InvitePeople: View {
           }.padding(.horizontal, 16).padding(.vertical, 6).background(.thinMaterial, in: Capsule())
             .padding(.horizontal)
         }
-      }.onAppear {
+      }.animation(.smooth(duration: 0.22), value: mode).sensoryFeedback(
+        .selection, trigger: category
+      ).onAppear {
         category = recent.isEmpty ? 1 : 0
         if s.me.stickers?.isEmpty != false { mode = 1 }
       }

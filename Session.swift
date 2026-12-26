@@ -48,11 +48,13 @@ struct Media: Codable, Identifiable {
 struct Pref: Codable, Hashable {
   var pin: Bool?, hidden: Bool?, quiet: Bool?, typing: Bool?, background: String?, category: String?
 }
+struct WallOffer: Codable, Hashable { let id: String, key: String, from: Int }
 struct Room: Codable, Identifiable, Hashable {
   let room: String, members: [Int], admins: [Int], muted: [Int], owner: Int?, title: String?,
     last: String, time: Double
   var id: String { room }
   var lastFrom: Int?
+  var wallpaper: String?, wallOffer: WallOffer?
   var shared: Bool?
   var unread: Int?, pref: Pref?, created: Double?, days: Int?, lastId: String?,
     read: [String: Double]?, delivered: [String: Double]?, silent: Bool?, avatar: String?,
@@ -77,6 +79,7 @@ struct Message: Codable, Identifiable {
   let _id: String, from: Int, text: String
   var time: Double?, room: String?, file: Media?, reply: String?, burn: Bool?, consumed: Bool?,
     star: Bool?, mentions: [Int]?, reactions: [String: String]?, pinned: Bool?, recalled: Bool?,
+    recalledBy: Int?,
     options: [String]?, votes: [String: Int]?, pat: Int?
   var id: String { _id }
 }

@@ -99,6 +99,27 @@ try {
     sticker: true,
   });
   await assert.rejects(b.call("download", { room: dm, key: file.key }));
+  const wall=(x,cmd,extra={})=>x.call("wallpaper",{room:dm,cmd,key:file.key,...extra});
+  await wall(a,"set");
+  assert.equal((await state(a)).wallpaper,file.key);
+  assert.equal((await state(b)).wallpaper,undefined);
+  await assert.rejects(b.call("download",{room:dm,key:file.key}));
+  await assert.rejects(wall(b,"set"));
+  await assert.rejects(wall(a,"offer",{room}));
+  await wall(a,"offer");
+  const offer=(await state(b)).wallOffer.id;
+  await assert.rejects(wall(c,"accept",{offer}));
+  await assert.rejects(wall(a,"accept",{offer}));
+  await wall(b,"decline",{offer});
+  await assert.rejects(b.call("download",{room:dm,key:file.key}));
+  await wall(a,"offer");
+  await assert.rejects(wall(b,"accept",{offer}));
+  await wall(b,"accept",{offer:(await state(b)).wallOffer.id});
+  assert.equal((await state(b)).wallpaper,file.key);
+  await a.call("pref",{room:dm,background:""});
+  assert.equal((await b.call("download",{room:dm,key:file.key})).data,data);
+  await b.call("pref",{room:dm,background:""});
+  await assert.rejects(b.call("download",{room:dm,key:file.key}));
   await a.call("send", { room: dm, file: file.key });
   assert.equal(
     (await b.call("download", { room: dm, key: file.key })).data,

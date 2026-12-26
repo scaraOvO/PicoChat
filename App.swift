@@ -609,14 +609,34 @@ struct ChatPreferences: View {
 struct Feedback: View {
   @Environment(Session.self) var s
   var body: some View {
-    if !s.error.isEmpty {
-      Button(s.error) { s.error = "" }.buttonStyle(.plain).padding().background(
-        .regularMaterial, in: Capsule()
-      ).padding().task(id: s.error) {
-        try? await Task.sleep(for: .seconds(4))
-        if !Task.isCancelled { s.error = "" }
+    #if os(iOS)
+      ZStack {
+        if !s.error.isEmpty {
+          Button {
+            s.error = ""
+          } label: {
+            HStack(spacing: 10) {
+              Image(systemName: "info.circle.fill").foregroundStyle(.teal)
+              Text(s.error).font(.subheadline).multilineTextAlignment(.leading)
+              Image(systemName: "xmark").font(.caption).foregroundStyle(.secondary)
+            }.padding(.horizontal, 18).padding(.vertical, 12).modifier(GlassBar())
+          }.buttonStyle(.plain).padding().transition(.move(edge: .bottom).combined(with: .opacity))
+            .task(id: s.error) {
+              try? await Task.sleep(for: .seconds(4))
+              if !Task.isCancelled { s.error = "" }
+            }
+        }
+      }.animation(.spring(duration: 0.3), value: s.error)
+    #else
+      if !s.error.isEmpty {
+        Button(s.error) { s.error = "" }.buttonStyle(.plain).padding().background(
+          .regularMaterial, in: Capsule()
+        ).padding().task(id: s.error) {
+          try? await Task.sleep(for: .seconds(4))
+          if !Task.isCancelled { s.error = "" }
+        }
       }
-    }
+    #endif
   }
 }
 struct Login: View {

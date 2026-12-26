@@ -509,8 +509,10 @@ async function action(op, b, u, token) {
         if (["mute", "kick", "leave", "admin"].includes(b.cmd)) {
           const member = b.cmd === "leave" ? uid : t;
           changes.$unset = { ["until." + member]: 1 };
-          if (["kick", "leave"].includes(b.cmd))
+          if (["kick", "leave"].includes(b.cmd)) {
             changes.$unset["aliases." + member] = 1;
+            changes.$unset["wallpapers." + member] = 1;
+          }
         }
       }
       if (changes) await rooms.updateOne({ _id: rid }, changes);

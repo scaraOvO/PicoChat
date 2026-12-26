@@ -1,3 +1,12 @@
+import { Toaster, toast as notify } from "sonner";
+import {
+  useWall,
+  WallEditor,
+  WallInvite,
+  Picker,
+  Stamp,
+  Reactions,
+} from "./chat-tools.jsx";
 import { Preferences } from "./preferences.jsx";
 import {
   Pin as PinMark,
@@ -41,6 +50,7 @@ import {
   Check,
 } from "lucide-react";
 import "./style.css";
+import "./chat-tools.css";
 const windowsClient = new URLSearchParams(location.search).has("windows");
 if (windowsClient) document.body.className = "win";
 function Logo() {
@@ -420,7 +430,9 @@ function Once({ text, close }) {
 function App() {
   const [files, stage] = state([]),
     [dragging, drag] = state(false);
-  const photoTimer = useRef();
+  const photoTimer = useRef(),
+    composerInput = useRef(),
+    held = useRef(false);
   function cancelAvatarVisit() {
     clearTimeout(photoTimer.current);
     photoTimer.current = undefined;
@@ -570,6 +582,7 @@ function App() {
       run(async () => extra(await api("groupInfo", { room: rid })));
   }, [s, modal, rid]);
   function toast(m) {
+    if (!windowsClient && s) return notify(m);
     tell(m);
     clearTimeout(timers.current.toast);
     timers.current.toast = setTimeout(() => tell(""), 3500);
@@ -673,6 +686,7 @@ function App() {
     };
   }, []);
   const r = s?.rooms.find((x) => x.room === rid);
+  const wall = useWall(rid, windowsClient ? null : r?.wallpaper);
   effect(() => {
     let cancelled = false;
     if (r)
@@ -1148,6 +1162,7 @@ function App() {
         (me.typewriter !== false &&
           r.pref?.typing !== false &&
           !privateRef.current &&
+          (windowsClient || (!opts.due && !opts.spoiler)) &&
           r.shared !== false))
     )
       ws.current.send(
@@ -1574,6 +1589,9 @@ function App() {
               )}
               {btn(Ellipsis, "会话设置", () => open("会话设置"))}
             </header>
+            {!windowsClient && r.wallOffer && r.wallOffer.from !== me.uid && (
+              <WallInvite room={r} act={act} />
+            )}
             {r.announcement && <div className="strip">📢 {r.announcement}</div>}
             {rows
               .filter((m) => m.pinned)
@@ -1639,13 +1657,22 @@ function App() {
               onPointerDown={(e) => {
                 const blankArea = !e.target.closest(".bubble,button,a");
                 if (blankArea) document.activeElement?.blur();
-                if (blankArea && !r.title)
+                if (windowsClient && blankArea && !r.title)
                   blank.current = setTimeout(() => open("碰一碰"), 480);
               }}
               onPointerUp={() => clearTimeout(blank.current)}
               onPointerCancel={() => clearTimeout(blank.current)}
               onPointerLeave={() => clearTimeout(blank.current)}
-              style={{ backgroundColor: r.pref?.background || undefined }}
+              style={
+                wall?.url
+                  ? {
+                      backgroundImage: "url(" + wall.url + ")",
+                      backgroundSize: "cover",
+                      backgroundPosition: "center",
+                    }
+                  : { backgroundColor: r.pref?.background || undefined }
+              }
+              data-wall={wall?.url ? "true" : undefined}
             >
               <div className="timeline">
                 {morePages && (
@@ -1659,10 +1686,12 @@ function App() {
                     !prev ||
                     new Date(prev.time).toDateString() !==
                       new Date(m.time).toDateString();
-                  const notice = m.pat && !m.recalled;
+                  const notice =
+                    (m.pat && !m.recalled) || (!windowsClient && m.recalled);
                   const joined =
                     !dayStart &&
                     !prev.pat &&
+                    (windowsClient || !prev.recalled) &&
                     !notice &&
                     prev.from === m.from &&
                     m.time - prev.time < 120000;
@@ -1717,135 +1746,183 @@ function App() {
                             msg("react", m, { emoji: "👍" })
                           }
                         >
-                          {r.title && !joined && !notice && (
-                            <strong
-                              className={shake === m.from ? "shake" : ""}
-                              onClick={
-                                windowsClient && m.from !== me.uid
-                                  ? () => sendData({ room: rid, pat: m.from })
-                                  : undefined
-                              }
-                            >
-                              {label(m.from)}
-                            </strong>
-                          )}
-                          {m.reply && (
-                            <blockquote>
-                              {rows.find((q) => q._id === m.reply)?.text ||
-                                "原消息不可用"}
-                            </blockquote>
-                          )}
-                          {m.edited && <small>已编辑</small>}
-                          {m.widget ? (
-                            <Card {...{ m, label, run, visit }} />
-                          ) : m.spoiler ? (
-                            <Spoiler key={m.edited} value={m.spoiler} />
-                          ) : null}
-                          {m.box && (
-                            <button onClick={() => open("密聊")}>
-                              打开密聊
-                            </button>
-                          )}
-                          {m.file && !m.widget && !m.box && (
-                            <Attachment file={m.file} room={rid} />
-                          )}
-                          {m.burn && !m.consumed ? (
-                            <button
-                              onClick={() =>
-                                run(async () => {
-                                  const v = await api("message", {
-                                    room: rid,
-                                    mid: m._id,
-                                    cmd: "open",
-                                  });
-                                  extra(v);
-                                  open("阅后即焚");
-                                })
-                              }
-                            >
-                              🔥 点击查看
-                            </button>
+                          {!windowsClient && m.recalled ? (
+                            <span>
+                              {m.recalledBy
+                                ? (m.recalledBy === me.uid
+                                    ? "我"
+                                    : label(m.recalledBy)) + " 撤回了一条消息"
+                                : "消息已撤回"}
+                            </span>
                           ) : (
-                            !m.widget &&
-                            !m.spoiler &&
-                            !m.links?.[0]?.only &&
-                            !(
-                              m.file &&
-                              layout(m) &&
-                              m.text === "📎 " + m.file.name
-                            ) &&
-                            (emojiOnly(m) ? (
-                              <span className="jumbo">{m.text}</span>
-                            ) : (
-                              m.text
-                            ))
-                          )}
-                          {m.links?.map((link, index) => (
-                            <LinkCard
-                              key={link.url}
-                              room={rid}
-                              mid={m._id}
-                              index={index}
-                              link={link}
-                            />
-                          ))}
-                          {m.options?.map((o, j) => (
-                            <button
-                              className={
-                                m.votes?.[me.uid] === j ? "chosen" : ""
-                              }
-                              key={j}
-                              onClick={() => msg("vote", m, { index: j })}
-                            >
-                              {o} ·{" "}
-                              {
-                                Object.values(m.votes || {}).filter(
-                                  (x) => x === j,
-                                ).length
-                              }
-                            </button>
-                          ))}
-                          {!m.burn && !m.recalled && (
-                            <div
-                              className="quick"
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onDoubleClick={(e) => e.stopPropagation()}
-                            >
-                              {btn(Reply, "引用回复", () => {
-                                options({ ...opts, reply: m._id });
-                                document.querySelector("footer input")?.focus();
-                              })}
-                              {btn(
-                                ThumbsUp,
-                                "点赞",
-                                () => msg("react", m, { emoji: "👍" }),
-                                m.reactions?.[me.uid] === "👍",
+                            <>
+                              {r.title && !joined && !notice && (
+                                <strong
+                                  className={shake === m.from ? "shake" : ""}
+                                  onClick={
+                                    windowsClient && m.from !== me.uid
+                                      ? () =>
+                                          sendData({ room: rid, pat: m.from })
+                                      : undefined
+                                  }
+                                >
+                                  {label(m.from)}
+                                </strong>
                               )}
-                              {btn(
-                                Star,
-                                m.star ? "取消收藏" : "收藏",
-                                () => msg("star", m),
-                                m.star,
+                              {m.reply && (
+                                <blockquote>
+                                  {rows.find((q) => q._id === m.reply)?.text ||
+                                    "原消息不可用"}
+                                </blockquote>
                               )}
-                            </div>
-                          )}
-                          <time>
-                            {m.star ? "★ " : ""}
-                            {time(m.time)} {receipt(m)}
-                          </time>
-                          {!m.recalled && (
-                            <button
-                              className="dots"
-                              aria-label="消息操作"
-                              onClick={(e) => actionMenu(m, e)}
-                            >
-                              ···
-                            </button>
-                          )}
-                          {m.reactions && (
-                            <div>{Object.values(m.reactions).join(" ")}</div>
+                              {m.edited && <small>已编辑</small>}
+                              {!windowsClient && m.widget?.kind === "note" ? (
+                                <span>{m.widget.value || "历史笔记"}</span>
+                              ) : m.widget ? (
+                                <Card {...{ m, label, run, visit }} />
+                              ) : m.spoiler ? (
+                                <Spoiler key={m.edited} value={m.spoiler} />
+                              ) : null}
+                              {windowsClient && m.box && (
+                                <button onClick={() => open("密聊")}>
+                                  打开密聊
+                                </button>
+                              )}
+                              {m.file && !m.widget && !m.box && (
+                                <Attachment file={m.file} room={rid} />
+                              )}
+                              {!windowsClient && (m.burn || m.box) ? (
+                                <small>此类消息暂不可用</small>
+                              ) : m.burn && !m.consumed ? (
+                                <button
+                                  onClick={() =>
+                                    run(async () => {
+                                      const v = await api("message", {
+                                        room: rid,
+                                        mid: m._id,
+                                        cmd: "open",
+                                      });
+                                      extra(v);
+                                      open("阅后即焚");
+                                    })
+                                  }
+                                >
+                                  🔥 点击查看
+                                </button>
+                              ) : (
+                                !m.widget &&
+                                !m.spoiler &&
+                                !m.links?.[0]?.only &&
+                                !(
+                                  m.file &&
+                                  layout(m) &&
+                                  m.text === "📎 " + m.file.name
+                                ) &&
+                                (emojiOnly(m) ? (
+                                  <span className="jumbo">{m.text}</span>
+                                ) : (
+                                  m.text
+                                ))
+                              )}
+                              {m.links?.map((link, index) => (
+                                <LinkCard
+                                  key={link.url}
+                                  room={rid}
+                                  mid={m._id}
+                                  index={index}
+                                  link={link}
+                                />
+                              ))}
+                              {m.options?.map((o, j) => (
+                                <button
+                                  className={
+                                    m.votes?.[me.uid] === j ? "chosen" : ""
+                                  }
+                                  key={j}
+                                  onClick={() => msg("vote", m, { index: j })}
+                                >
+                                  {o} ·{" "}
+                                  {
+                                    Object.values(m.votes || {}).filter(
+                                      (x) => x === j,
+                                    ).length
+                                  }
+                                </button>
+                              ))}
+                              {!m.burn && !m.recalled && (
+                                <div
+                                  className="quick"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onDoubleClick={(e) => e.stopPropagation()}
+                                >
+                                  {btn(Reply, "引用回复", () => {
+                                    options({ ...opts, reply: m._id });
+                                    document
+                                      .querySelector("footer input")
+                                      ?.focus();
+                                  })}
+                                  {btn(
+                                    ThumbsUp,
+                                    "点赞",
+                                    () => msg("react", m, { emoji: "👍" }),
+                                    m.reactions?.[me.uid] === "👍",
+                                  )}
+                                  {btn(
+                                    Star,
+                                    m.star ? "取消收藏" : "收藏",
+                                    () => msg("star", m),
+                                    m.star,
+                                  )}
+                                </div>
+                              )}
+                              {windowsClient ? (
+                                <>
+                                  {" "}
+                                  <time>
+                                    {m.star ? "★ " : ""}
+                                    {time(m.time)} {receipt(m)}
+                                  </time>
+                                  {!m.recalled && (
+                                    <button
+                                      className="dots"
+                                      aria-label="消息操作"
+                                      onClick={(e) => actionMenu(m, e)}
+                                    >
+                                      ···
+                                    </button>
+                                  )}
+                                  {m.reactions && (
+                                    <div>
+                                      {Object.values(m.reactions).join(" ")}
+                                    </div>
+                                  )}
+                                </>
+                              ) : (
+                                <Stamp
+                                  time={time(m.time)}
+                                  receipt={receipt(m)}
+                                  star={m.star}
+                                  dots={
+                                    <button
+                                      className="dots"
+                                      aria-label="消息操作"
+                                      onClick={(e) => actionMenu(m, e)}
+                                    >
+                                      ···
+                                    </button>
+                                  }
+                                />
+                              )}
+                            </>
                           )}
                         </div>
+                        {!windowsClient && !m.recalled && (
+                          <Reactions
+                            m={m}
+                            uid={me.uid}
+                            react={(emoji) => msg("react", m, { emoji })}
+                          />
+                        )}
                       </div>
                     </React.Fragment>
                   );
@@ -1914,7 +1991,33 @@ function App() {
                   正在输入…
                 </small>
               )}
-              {emoji && (
+              {emoji && !windowsClient && (
+                <Picker
+                  close={() => pick(false)}
+                  files={me.stickers}
+                  run={run}
+                  sync={sync}
+                  Attachment={Attachment}
+                  locked={locked}
+                  send={(file) => sendData({ room: rid, file: file.key })}
+                  insert={(symbol) => {
+                    const input = composerInput.current;
+                    const from = input.selectionStart ?? text.length,
+                      to = input.selectionEnd ?? from;
+                    const next = text.slice(0, from) + symbol + text.slice(to);
+                    if (next.length > 4000) return;
+                    const cursor = from + symbol.length;
+                    typed(next, cursor);
+                    requestAnimationFrame(() => {
+                      if (input.isConnected) {
+                        input.focus({ preventScroll: true });
+                        input.setSelectionRange(cursor, cursor);
+                      }
+                    });
+                  }}
+                />
+              )}
+              {emoji && windowsClient && (
                 <div>
                   {[..."😀😂🥰😎🥹😮👍❤️🎉✨🌿"].map((e, i) => (
                     <button key={i} onClick={() => change(text + e)}>
@@ -1946,6 +2049,7 @@ function App() {
                 </button>
                 {btnSmile()}
                 <input
+                  ref={composerInput}
                   disabled={locked}
                   value={text}
                   maxLength={4000}
@@ -1971,9 +2075,28 @@ function App() {
                 {!r.title && (
                   <button
                     type="button"
-                    title="长按开启本次隐私输入"
-                    {...hold(() => privacy(true))}
-                    onClick={() => privacy(true)}
+                    title={secret ? "关闭本次隐私输入" : "长按开启本次隐私输入"}
+                    aria-pressed={secret}
+                    onPointerDownCapture={() => {
+                      held.current = false;
+                    }}
+                    {...hold(() => {
+                      held.current = true;
+                      privacy(true);
+                    })}
+                    onClick={(e) => {
+                      if (held.current && e.detail !== 0) {
+                        held.current = false;
+                        return;
+                      }
+                      if (windowsClient || !secret) return privacy(true);
+                      privacy(false);
+                      if (!opts.due && !opts.spoiler)
+                        typing(
+                          text,
+                          composerInput.current?.selectionStart ?? text.length,
+                        );
+                    }}
                     className={secret ? "chosen" : ""}
                   >
                     {secret ? <EyeOff /> : <Eye />}
@@ -2193,20 +2316,23 @@ function App() {
             )}
             {modal === "更多功能" && r && (
               <>
-                <div className="actions">
-                  <button
-                    onClick={() => {
-                      typing("");
-                      open("密聊");
-                    }}
-                  >
-                    🔒 密聊
-                  </button>
-                  {!r.title && (
-                    <button onClick={() => open("碰一碰")}>◎ 碰一碰</button>
-                  )}
-                </div>
+                {windowsClient && (
+                  <div className="actions">
+                    <button
+                      onClick={() => {
+                        typing("");
+                        open("密聊");
+                      }}
+                    >
+                      🔒 密聊
+                    </button>
+                    {!r.title && (
+                      <button onClick={() => open("碰一碰")}>◎ 碰一碰</button>
+                    )}
+                  </div>
+                )}{" "}
                 <Cards
+                  allowNotes={windowsClient}
                   activity={(kind) => typing(kind ? "…" : "", 0, kind)}
                   people={[me, ...friends]}
                   who={who}
@@ -2250,15 +2376,17 @@ function App() {
                       }
                     />
                   </label>
-                  <button
-                    onClick={() => {
-                      options({ ...opts, burn: true, spoiler: false });
-                      privacy(true);
-                      open("");
-                    }}
-                  >
-                    阅后即焚
-                  </button>
+                  {windowsClient && (
+                    <button
+                      onClick={() => {
+                        options({ ...opts, burn: true, spoiler: false });
+                        privacy(true);
+                        open("");
+                      }}
+                    >
+                      阅后即焚
+                    </button>
+                  )}{" "}
                   <button onClick={() => open("定时发送")}>定时发送</button>
                   <button onClick={() => open("拍一拍")}>拍一拍</button>
                   {r.title && (
@@ -2267,34 +2395,38 @@ function App() {
                       <button onClick={() => open("提醒")}>@ 成员</button>
                     </>
                   )}
-                  <label className="link">
-                    添加表情
-                    <input
-                      hidden
-                      type="file"
-                      accept="image/*"
-                      onChange={(e) =>
-                        run(async () => {
-                          await upload(e.target.files[0], true);
-                          await sync();
-                        })
-                      }
-                    />
-                  </label>
+                  {windowsClient && (
+                    <label className="link">
+                      添加表情
+                      <input
+                        hidden
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) =>
+                          run(async () => {
+                            await upload(e.target.files[0], true);
+                            await sync();
+                          })
+                        }
+                      />
+                    </label>
+                  )}{" "}
                 </div>
-                <div className="actions">
-                  {me.stickers?.map((file) => (
-                    <button
-                      key={file.key}
-                      onClick={() => {
-                        sendData({ room: rid, file: file.key });
-                        open("");
-                      }}
-                    >
-                      <Attachment sticker file={file} />
-                    </button>
-                  ))}
-                </div>
+                {windowsClient && (
+                  <div className="actions">
+                    {me.stickers?.map((file) => (
+                      <button
+                        key={file.key}
+                        onClick={() => {
+                          sendData({ room: rid, file: file.key });
+                          open("");
+                        }}
+                      >
+                        <Attachment sticker file={file} />
+                      </button>
+                    ))}
+                  </div>
+                )}{" "}
               </>
             )}
             {modal === "定时发送" && (
@@ -2397,13 +2529,25 @@ function App() {
                     <input
                       type="color"
                       defaultValue={r.pref?.background || "#edf4f1"}
-                      onBlur={(e) => preference({ background: e.target.value })}
+                      onBlur={(e) => {
+                        if (windowsClient || e.target.value !== e.target.defaultValue)
+                          preference({ background: e.target.value });
+                      }}
                     />
                   </label>
                   <button onClick={() => preference({ background: "" })}>
                     重置背景
                   </button>
                 </div>
+                {!windowsClient && (
+                  <WallEditor
+                    room={r}
+                    me={me}
+                    act={act}
+                    run={run}
+                    wall={wall}
+                  />
+                )}
                 {r.title ? (
                   <>
                     <button
@@ -2845,12 +2989,26 @@ function App() {
           </div>
         </div>
       )}
+      {!windowsClient && (
+        <Toaster
+          position="top-center"
+          duration={2700}
+          theme={document.documentElement.dataset.theme}
+          toastOptions={{ className: "glass-toast" }}
+        />
+      )}
       {notice && <div className="toast">{notice}</div>}
     </div>
   );
   function btnSmile() {
     return (
-      <button type="button" aria-label="表情" onClick={() => pick(!emoji)}>
+      <button
+        type="button"
+        aria-label="表情"
+        aria-expanded={emoji}
+        aria-controls="emoji-panel"
+        onClick={() => pick(!emoji)}
+      >
         <Smile />
       </button>
     );

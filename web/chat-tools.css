@@ -1,0 +1,295 @@
+body:not(.win) {
+  --glass: color-mix(in srgb, var(--panel, white) 84%, transparent);
+  --frost: blur(24px) saturate(150%);
+  --edge: color-mix(in srgb, var(--border) 74%, transparent);
+}
+body:not(.win) .veil:not(.menu-layer) {
+  background: #102b3438;
+  -webkit-backdrop-filter: blur(9px);
+  backdrop-filter: blur(9px);
+}
+body:not(.win)
+  :is(
+    .veil .modal,
+    .emoji-panel,
+    .wall-invite,
+    .wall-editor,
+    .reactions button,
+    .glass-toast,
+    .stream .stamp
+  ) {
+  -webkit-backdrop-filter: var(--frost);
+  backdrop-filter: var(--frost);
+}
+body:not(.win)
+  :is(
+    .veil .modal,
+    .glass-toast,
+    .emoji-panel,
+    .reactions button,
+    .wall-invite
+  ) {
+  background: var(--glass);
+  border: 1px solid var(--edge);
+  box-shadow:
+    inset 0 1px 0 #ffffff24,
+    0 10px 36px #0b2c3e20;
+}
+body:not(.win) .veil .modal :is(input:not([type="checkbox"]), textarea) {
+  transition:
+    background 0.18s,
+    box-shadow 0.18s;
+}
+body:not(.win) :is(.chat header, footer) {
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--frost);
+  backdrop-filter: var(--frost);
+}
+body:not(.win) .stream .message-row .bubble:not(.bare) {
+  background: color-mix(in srgb, var(--panel, white) 89%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+body:not(.win) .stream .message-row .bubble.mine:not(.bare) {
+  background: color-mix(in srgb, var(--light) 94%, transparent);
+}
+body:not(.win) .stream[data-wall] .message-row .bubble.mine:not(.bare) {
+  background: color-mix(in srgb, var(--light) 97%, transparent);
+}
+body:not(.win) .stream .bubble .stamp {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  line-height: 1.1;
+  margin-top: 3px;
+  white-space: nowrap;
+  width: fit-content;
+  margin-left: auto;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: var(--a);
+}
+.stamp > span {
+  display: flex;
+  align-items: center;
+}
+.stamp .seen svg {
+  fill: var(--a);
+  stroke: var(--panel, white);
+}
+.stamp .dots {
+  padding: 2px 5px;
+  min-height: 18px;
+}
+body:not(.win) .bare .stamp {
+  padding: 2px 7px;
+  border-radius: 14px;
+  background: var(--glass);
+}
+body:not(.win) .pat-notice .stamp {
+  display: none !important;
+}
+body:not(.win) .stream[data-wall] .pat-notice {
+  background: var(--glass);
+  color: inherit;
+  padding: 5px 11px;
+  border-radius: 19px;
+}
+.sr-only {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.reactions {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin: -5px 0 7px 4px;
+  width: fit-content;
+  max-width: 80%;
+  position: relative;
+}
+.outgoing .reactions {
+  margin-right: 4px;
+  margin-left: auto;
+  justify-content: flex-end;
+}
+.notice-row .reactions {
+  margin-inline: auto;
+}
+body:not(.win) .reactions button {
+  padding: 3px 9px;
+  gap: 4px;
+  font-size: 15px;
+  border-radius: 18px;
+  box-shadow: 0 2px 6px #0026320b;
+  animation: pop 0.18s ease-out;
+}
+body:not(.win) .reactions button[aria-pressed="true"] {
+  border-color: var(--a);
+  background: var(--light);
+}
+@keyframes pop {
+  from {
+    opacity: 0.3;
+    transform: translateY(-4px) scale(0.9);
+  }
+}
+@keyframes floatin {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+}
+body:not(.win) .chat footer {
+  position: relative;
+  z-index: 2;
+}
+.emoji-panel {
+  position: absolute;
+  left: 10px;
+  bottom: calc(100% + 7px);
+  width: min(372px, calc(100% - 20px));
+  border-radius: 22px;
+  padding: 10px;
+  z-index: 5;
+  transform-origin: left bottom;
+  animation: floatin 0.2s ease-out;
+}
+.emoji-tabs,
+.emoji-tabs label,
+.wall-editor,
+.wall-editor label,
+.wall-invite {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.emoji-tabs {
+  border-bottom: 1px solid var(--border);
+  padding: 0 0 8px;
+  gap: 3px;
+}
+.emoji-tabs :is(button, label),
+.wall-editor :is(button, label),
+.wall-invite button {
+  gap: 4px;
+  cursor: pointer;
+  border-radius: 13px;
+  padding: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.emoji-tabs [aria-pressed="true"],
+.emoji-tabs label:hover,
+.wall-editor :is(button, label):hover {
+  background: var(--light);
+  color: var(--a);
+}
+.emoji-tabs svg,
+.emoji-tabs button svg {
+  width: 17px;
+  height: 17px;
+}
+.emoji-tabs label {
+  margin-left: auto;
+  color: var(--a);
+}
+.emoji-body {
+  min-height: 100px;
+  max-height: min(36dvh, 300px);
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.emoji-body > small {
+  display: block;
+  font-size: 12px;
+  margin: 8px 5px 3px;
+}
+.emoji-body center {
+  padding: 36px 0;
+}
+.emoji-grid,
+.sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(39px, 100%), 1fr));
+  gap: 2px;
+}
+.emoji-grid button,
+.sticker-grid button {
+  width: 100%;
+  padding: 0;
+  aspect-ratio: 1;
+  font-size: 24px;
+  line-height: 1;
+  transition: transform 0.16s;
+}
+.emoji-grid button:hover {
+  transform: scale(1.15);
+}
+.sticker-grid {
+  grid-template-columns: repeat(auto-fill, minmax(70px, 1fr));
+  margin-top: 10px;
+}
+.sticker-grid .sticker img {
+  display: block;
+  object-fit: contain;
+}
+@media (max-width: 390px) {
+  .emoji-tabs label span {
+    display: none;
+  }
+  .emoji-tabs :is(button, label) {
+    padding: 8px 6px;
+  }
+}
+.wall-editor,
+.wall-invite {
+  margin: 8px;
+  padding: 7px 10px;
+  flex-wrap: wrap;
+  border-radius: 16px;
+  background: var(--pale);
+  font-size: 13px;
+}
+.wall-invite span {
+  flex: 1;
+  min-width: 100px;
+}
+.wall-editor img,
+.wall-invite img {
+  width: 48px;
+  height: 48px;
+  object-fit: cover;
+  border-radius: 12px;
+  display: block;
+}
+.wall-invite button.primary {
+  padding-inline: 13px;
+}
+body:not(.win) .friend-qr {
+  display: inline-flex;
+  padding: 6px;
+  border-radius: 26px;
+  background: white;
+  border: 1px solid #cde6e1;
+  box-shadow:
+    0 12px 36px #08675924,
+    inset 0 0 0 4px #e8f8f4;
+  margin: 15px 0;
+}
+body:not(.win) .friend-qr img {
+  display: block;
+  width: min(210px, 62vw);
+  border-radius: 21px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .emoji-panel,
+  body:not(.win) .reactions button {
+    animation: none;
+  }
+}

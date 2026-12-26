@@ -41,19 +41,21 @@ export function Spoiler({ value }) {
     </button>
   );
 }
-export function Cards({ activity, send, people, who, run }) {
+export function Cards({ allowNotes, activity, send, people, who, run }) {
   const [kind, set] = state(""),
     [busy, wait] = state(false);
   const go = (body) => send({ widget: { kind, ...body } });
   if (!kind)
     return (
       <div className="tiles">
-        {Object.entries(kinds).map(([key, [label, Icon]]) => (
-          <button key={key} onClick={() => set(key)}>
-            <Icon />
-            {label}
-          </button>
-        ))}
+        {Object.entries(kinds)
+          .filter(([id]) => id !== "note" || allowNotes)
+          .map(([key, [label, Icon]]) => (
+            <button key={key} onClick={() => set(key)}>
+              <Icon />
+              {label}
+            </button>
+          ))}
       </div>
     );
   return (
@@ -549,7 +551,9 @@ export function Home({ pictures, p, me, avatar, room, label, add, run }) {
             run(() => navigator.clipboard.writeText(qr.url));
           }}
         >
-          <img width="210" src={qr.qr} alt="好友码" />
+          <span className="friend-qr">
+            <img width="210" src={qr.qr} alt="好友码" />
+          </span>
           <br />
           复制好友链接
         </a>

@@ -89,13 +89,15 @@ export async function features({
             }))),
     ]);
     if (!r.owner) stream(rid).days = days;
-    const { log, invite, waiting, ...safe } = r;
+    const { log, invite, waiting, wallpapers, wallOffer, ...safe } = r;
     const link = last && linksFor(last)[0];
     return {
       ...safe,
       room: rid,
       lastId: last?._id,
       pref: p,
+      wallpaper: wallpapers?.[uid],
+      wallOffer: r.owner ? undefined : wallOffer,
       unread,
       days: days.length,
       waiting: manager(r, uid) ? waiting || [] : [],
@@ -283,7 +285,15 @@ export async function features({
         const base = str(b.base, 256);
         check(/^https?:\/\/[a-zA-Z0-9.\-:\[\]]+$/.test(base));
         const url = base + "/?friend=" + uid;
-        return { url, qr: await QRCode.toDataURL(url, { width: 320 }) };
+        return {
+          url,
+          qr: await QRCode.toDataURL(url, {
+            width: 512,
+            margin: 4,
+            errorCorrectionLevel: "H",
+            color: { dark: "#084C48", light: "#ffffff" },
+          }),
+        };
       }
       case "devices":
         return {
@@ -469,14 +479,16 @@ export async function features({
           asset = await assets.findOne({ _id: key });
         check(asset);
         if (asset.uid !== uid) {
-          await room();
+          const chat = await room();
           check(
-            await messages.findOne({
-              room: rid,
-              "file.key": key,
-              hidden: { $ne: uid },
-              recalled: { $ne: true },
-            }),
+            chat.wallpapers?.[uid] === key ||
+              (!chat.owner && chat.wallOffer?.key === key) ||
+              (await messages.findOne({
+                room: rid,
+                "file.key": key,
+                hidden: { $ne: uid },
+                recalled: { $ne: true },
+              })),
           );
         }
         return async () => {
@@ -599,6 +611,39 @@ export async function features({
         );
         return { widget };
       }
+      case "wallpaper": {
+        const field = "wallpapers." + uid;
+        const offer = r.wallOffer;
+        if (cmd === "set") {
+          const key = str(b.key, 60);
+          const asset = await assets.findOne({ _id: key, uid });
+          check(
+            asset && ["image/jpeg", "image/png"].includes(asset.file.mime),
+            "请选择 PNG 或 JPEG 图片",
+          );
+          await save({
+            $set: { [field]: key },
+            ...(offer?.from === uid ? { $unset: { wallOffer: 1 } } : {}),
+          });
+        } else {
+          check(!r.owner && r.members.length === 2, "只能与好友共享背景");
+          if (cmd === "offer") {
+            const key = r.wallpapers?.[uid];
+            check(key && key === b.key && !offer, "请刷新后重试");
+            await save({ $set: { wallOffer: { id: id(), key, from: uid } } });
+          } else {
+            check(offer && offer.id === b.offer, "邀请已失效");
+            if (cmd === "cancel") check(offer.from === uid);
+            else
+              check(offer.from !== uid && ["accept", "decline"].includes(cmd));
+            await save({
+              $unset: { wallOffer: 1 },
+              ...(cmd === "accept" ? { $set: { [field]: offer.key } } : {}),
+            });
+          }
+        }
+        return;
+      }
       case "pref": {
         const fields = {};
         for (const key of [
@@ -617,6 +662,13 @@ export async function features({
           else check(typeof v === "boolean");
           fields["prefs." + rid + "." + key] = v;
         }
+        if (b.background !== undefined)
+          await save({
+            $unset: {
+              ["wallpapers." + uid]: 1,
+              ...(r.wallOffer?.from === uid ? { wallOffer: 1 } : {}),
+            },
+          });
         await updateUser(fields);
         if (b.typing === false)
           for (const x of r.members)
@@ -818,6 +870,7 @@ export async function features({
             time: m.time,
             text: "消息已撤回",
             recalled: true,
+            recalledBy: uid,
             hidden: m.hidden || [],
           });
           refresh(r.members);

@@ -97,7 +97,7 @@ try {
     .locator(".bubble")
     .last()
     .dblclick({ position: { x: 12, y: 15 } });
-  await a.locator(".bubble").last().filter({ hasText: "👍" }).waitFor();
+  await a.locator(".bubble + .reactions").filter({ hasText: "👍" }).waitFor();
   await a.getByLabel("更多功能").click();
   await a
     .locator(".modal input[type=file]")
@@ -107,13 +107,29 @@ try {
   await a.getByTitle("发送", { exact: true }).click();
   await b.locator(".attachment img").waitFor();
   await a.getByLabel("更多功能").click();
-  await a.getByText("阅后即焚", { exact: true }).click();
-  await a.locator("footer input").fill("仅一次");
-  await a.getByTitle("发送", { exact: true }).click();
-  await b.getByText("🔥 点击查看").click();
-  await b.locator(".once").filter({ hasText: "仅一次" }).waitFor();
-  await b.getByTitle("关闭").click();
-  await b.locator(".bubble").filter({ hasText: "已焚毁" }).waitFor();
+  if(await a.locator(".modal").getByText(/阅后即焚|密聊|实时共写|碰一碰|添加表情/).count())throw Error("Paused tools");
+  await a.keyboard.press("Escape");
+  await a.getByTitle("长按开启本次隐私输入").click();
+  await a.getByTitle("关闭本次隐私输入").click();
+  await a.getByPlaceholder("输入消息").fill("正常草稿");
+  await b.locator(".preview").filter({hasText:"正常草稿"}).waitFor();
+  await a.locator("footer input").fill("");
+  const height=await a.locator(".stream").evaluate(el=>el.clientHeight);
+  await a.getByLabel("表情",{exact:true}).click();
+  await a.getByText("❤️",{exact:true}).click();
+  if(await a.locator("footer form input").inputValue()!=="❤️"||height!==await a.locator(".stream").evaluate(el=>el.clientHeight))throw Error("Picker layout");
+  await a.locator(".add-sticker input").setInputFiles("public/icon.png");
+  await a.locator(".sticker-grid button").first().click();
+  await b.locator(".decal img").first().waitFor();
+  await a.locator("footer form input").fill("");
+  await a.locator(".bubble.mine").last().getByLabel("消息操作").click();
+  await a.getByText("撤回",{exact:true}).click();
+  await a.locator(".pat-notice").filter({hasText:"我 撤回了一条消息"}).waitFor();
+  await a.getByTitle("会话设置").click();
+  await a.locator(".wall-editor input").setInputFiles("public/icon.png");
+  await a.getByText("邀请好友同步").click();
+  await a.keyboard.press("Escape");
+  await a.locator(".stream[data-wall]").waitFor();
   // Simulate a long history without creating many test messages.
   const gap = await b.addStyleTag({
     content:

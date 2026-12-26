@@ -51,8 +51,13 @@
         }.frame(maxWidth: .infinity).padding().listRowBackground(Color.clear)
         if p.uid == s.me.uid {
           if let qr {
-            Image(uiImage: qr).resizable().scaledToFit().frame(height: 214).frame(
-              maxWidth: .infinity)
+            Image(uiImage: qr).resizable().interpolation(.none).scaledToFit().frame(
+              width: 214, height: 214
+            ).padding(10).background(.white, in: RoundedRectangle(cornerRadius: 30)).overlay(
+              RoundedRectangle(cornerRadius: 30).stroke(.teal.opacity(0.3))
+            ).shadow(color: .teal.opacity(0.15), radius: 14, y: 5).padding(.vertical, 12)
+              .accessibilityLabel("我的好友二维码").frame(
+                maxWidth: .infinity)
           }
           if let url = URL(string: s.base + "/?friend=" + String(p.uid)) {
             ShareLink(item: url) { Label("分享好友链接", systemImage: "qrcode") }
@@ -302,7 +307,7 @@
           .buttonStyle(.plain).sheet(item: $contact) { p in
             NavigationStack { SocialHome(p: p) }.presentationDetents([.medium, .large])
           }
-        case "note": SharedNote(w: w, m: m)
+        case "note": Text(w.value ?? "历史笔记")
         case "todo":
           Label("共享待办", systemImage: "checklist").bold()
           ForEach(Array((w.items ?? []).enumerated()), id: \.offset) { i, item in

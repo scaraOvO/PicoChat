@@ -11,7 +11,8 @@ async function open(n) {
   const p = await browser.newPage();
   p.setDefaultTimeout(10000);
   p.on("pageerror", console.error);
-  await p.goto("http://127.0.0.1:18787/" + (n === 1 ? "?windows=1" : ""));
+  // The legacy secure-chat and touch tools remain available in Windows.
+  await p.goto("http://127.0.0.1:18787/?windows=1");
   await p.getByText("注册").click();
   for (const [k, v] of Object.entries({
     name: name + n,

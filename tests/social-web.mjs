@@ -11,7 +11,7 @@ async function open(n) {
   const p = await browser.newPage();
   p.setDefaultTimeout(10000);
   p.on("pageerror", console.error);
-  await p.goto("http://127.0.0.1:18787/" + (n === 1 ? "?windows=1" : ""));
+  await p.goto("http://127.0.0.1:18787/");
   await p.getByText("注册").click();
   for (const [k, v] of Object.entries({
     name: name + n,
@@ -72,13 +72,16 @@ try {
   await b.getByText("已编辑").waitFor();
   await b.getByText("点击查看剧透").click();
   await b.getByText("新答案").waitFor();
-  await menu("实时共写");
-  await a.locator(".creative textarea").fill("草稿");
-  await a.locator(".creative .primary").click();
-  await b.locator(".mini textarea").fill("草稿完成");
-  await a.waitForFunction(
-    () => document.querySelector(".mini textarea")?.value === "草稿完成",
-  );
+  await a.getByTitle("会话设置").click();
+  await a.locator(".wall-editor input").setInputFiles("public/icon.png");
+  await a.getByText("邀请好友同步").click();
+  await a.keyboard.press("Escape");
+  const invitation = b.locator(".wall-invite");
+  await invitation.locator("img").waitFor();
+  if (await b.locator(".stream[data-wall]").count()) throw Error("Unaccepted wallpaper");
+  await invitation.getByText("接受").click();
+  await b.locator(".stream[data-wall]").waitFor();
+  await invitation.waitFor({ state: "hidden" });
   await menu("共享待办");
   await a.locator(".creative textarea").fill("买花\n吃饭");
   await a.locator(".creative .primary").click();
