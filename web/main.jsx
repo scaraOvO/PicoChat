@@ -18,6 +18,7 @@ import { cache, Gate, LockSettings, Secret, Touch, swipe } from "./next.jsx";
 import { tok, api, upload } from "./api.js";
 import { Card, Cards, Home, Scan, Spoiler } from "./social.jsx";
 import React, { useState as state, useRef, useEffect as effect } from "react";
+import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
   Reply,
@@ -2989,13 +2990,15 @@ function App() {
           </div>
         </div>
       )}
-      {!windowsClient && (
+      {/* Keep the live region outside the grid even when there are no toasts. */}
+      {!windowsClient && createPortal(
         <Toaster
           position="top-center"
           duration={2700}
           theme={document.documentElement.dataset.theme}
           toastOptions={{ className: "glass-toast" }}
-        />
+        />,
+        document.body,
       )}
       {notice && <div className="toast">{notice}</div>}
     </div>

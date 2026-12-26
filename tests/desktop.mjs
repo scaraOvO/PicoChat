@@ -27,6 +27,19 @@ async function open(n) {
 try {
   const a = await open(0),
     b = await open(1);
+  async function checkHeight(selector) {
+    const gap = await a.locator(selector).evaluate(
+      (el) => window.innerHeight - el.getBoundingClientRect().bottom,
+    );
+    if (Math.abs(gap) > 1) throw Error(selector + " bottom gap: " + gap);
+  }
+  await a.setViewportSize({ width: 1300, height: 782 });
+  await a.locator("section[aria-live]").waitFor({ state: "attached" });
+  await checkHeight("nav");
+  await checkHeight(".chat");
+  await a.setViewportSize({ width: 390, height: 844 });
+  await checkHeight("aside");
+  await a.setViewportSize({ width: 1300, height: 782 });
   await a.getByTitle("添加好友").click();
   await a.locator("[name=q]").fill(name + "1");
   await a.locator("[aria-label=搜索]").click();
@@ -36,6 +49,7 @@ try {
   await a.locator("aside .row").click();
   await b.locator("aside .row").click();
   const { default: assert } = await import("node:assert/strict");
+  await checkHeight(".chat");
   await a.emulateMedia({ colorScheme: "dark" });
   await a.waitForSelector("html[data-theme=dark]");
   await a.getByTitle("个人设置").click();
