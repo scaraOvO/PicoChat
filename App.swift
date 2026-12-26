@@ -174,7 +174,14 @@ struct Root: View {
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.picoTint) private var accent
     @AppStorage("pico.dense") private var dense = false
-    @FocusState private var finding: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var shortcuts: [(String, String)] {
+      let actions = [
+        ("添加好友", "person.badge.plus"), ("创建群聊", "person.3"), ("外观与主题", "paintpalette"),
+        ("设置", "gearshape"), ("我的名片", "qrcode"),
+      ]
+      return actions.filter { search.isEmpty || $0.0.localizedCaseInsensitiveContains(search) }
+    }
   #endif
   private var pending: Int { s.snapshot?.requests.count ?? 0 }
   private var plusMenu: some View {
@@ -199,10 +206,9 @@ struct Root: View {
   private func roomList(_ friends: Bool) -> some View {
     let filtered = s.rooms.filter { r in
       #if os(iOS)
-        if !friends && !hidden {
+        if !friends && !hidden && !looking {
           if scope == "未读" && (r.unread ?? 0) == 0 { return false }
           if scope == "群聊" && r.owner == nil { return false }
-          if scope == "置顶" && r.pref?.pin != true { return false }
         }
       #endif
       return
@@ -213,6 +219,11 @@ struct Root: View {
         && (search.isEmpty || s.title(r).localizedCaseInsensitiveContains(search)
           || (r.owner == nil && s.peer(r).name.localizedCaseInsensitiveContains(search)))
     }
+    #if os(iOS)
+      let showActions = looking && !hidden && !shortcuts.isEmpty
+    #else
+      let showActions = false
+    #endif
     let items =
       friends
       ? filtered.sorted { s.title($0).localizedStandardCompare(s.title($1)) == .orderedAscending }
@@ -234,21 +245,22 @@ struct Root: View {
           ForEach(categories, id: \.self) { Text($0).tag($0) }
         }
       }
-      if looking {
-        HStack {
-          Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-          TextField("搜索", text: $search)
-            #if os(iOS)
-              .focused($finding).onAppear { finding = true }.textInputAutocapitalization(.never)
-              .autocorrectionDisabled().textFieldStyle(.plain)
-            #endif
-          Icon("xmark.circle.fill", "关闭搜索") {
-            search = ""
-            looking = false
-            if !friends { category = "" }
+      #if os(iOS)
+        if showActions {
+          Section("快捷操作") {
+            ForEach(shortcuts, id: \.0) { action in
+              Button {
+                looking = false
+                search = ""
+                if !friends { category = "" }
+                modal = action.0
+              } label: {
+                Label(action.0, systemImage: action.1)
+              }
+            }
           }
         }
-      }
+      #endif
       if friends && pending > 0 {
         Button {
           modal = "添加好友"
@@ -347,7 +359,7 @@ struct Root: View {
       }
     }
     .overlay {
-      if items.isEmpty && !search.isEmpty {
+      if items.isEmpty && !search.isEmpty && !showActions {
         ContentUnavailableView("无匹配结果", systemImage: "magnifyingglass").allowsHitTesting(false)
       } else if items.isEmpty && !looking && (!friends || pending == 0) {
         #if os(iOS)
@@ -379,13 +391,20 @@ struct Root: View {
     }
     #if os(iOS)
       .listStyle(.insetGrouped).scrollDismissesKeyboard(.interactively)
+      .searchable(
+        text: $search, isPresented: $looking,
+        placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索会话与操作"
+      )
+      .onChange(of: looking) { _, showing in if !showing && !friends { category = "" } }
+      .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: scope)
+
       .contentMargins(.top, 8, for: .scrollContent)
       .navigationTitle(friends ? "好友" : hidden ? "隐藏会话" : "消息")
       .navigationBarTitleDisplayMode(widthClass == .regular ? .inline : .large)
       .safeAreaInset(edge: .top, spacing: 0) {
         if !friends && !hidden && !looking {
           Picker("会话筛选", selection: $scope) {
-            ForEach(["全部", "未读", "群聊", "置顶"], id: \.self) { Text($0).tag($0) }
+            ForEach(["全部", "未读", "群聊"], id: \.self) { Text($0).tag($0) }
           }.pickerStyle(.segmented).padding(.horizontal, 20).padding(.vertical, 8)
           .sensoryFeedback(.selection, trigger: scope)
         }
@@ -397,7 +416,8 @@ struct Root: View {
               scope = scope == "未读" ? "全部" : "未读"
             } label: {
               Label(String(s.total), systemImage: "envelope.badge").labelStyle(.titleAndIcon)
-              .monospacedDigit().contentTransition(.numericText())
+              .monospacedDigit().contentTransition(.numericText()).animation(
+                reduceMotion ? nil : .snappy, value: s.total)
             }.accessibilityLabel("未读消息 " + String(s.total))
           }
         }
@@ -406,7 +426,7 @@ struct Root: View {
             looking.toggle()
             search = ""
             if !friends { category = "" }
-          }.labelStyle(.iconOnly)
+          }.labelStyle(.iconOnly).keyboardShortcut("k", modifiers: .command)
           plusMenu
         }
       }
@@ -612,6 +632,11 @@ struct Root: View {
             NavigationStack {
               Group {
                 switch modal {
+                #if os(iOS)
+                  case "外观与主题": AppearanceEditor()
+                  case "设置": ChatPreferences()
+                  case "我的名片": SocialHome(p: s.me)
+                #endif
                 case "个人设置": Profile()
                 case "会话设置": if let r = s.room { RoomSettings(r: r) }
                 case "管理后台": Admin()
@@ -1081,6 +1106,7 @@ enum PicoFeedback {
     let r: Room, friend: Bool
     @AppStorage("pico.dense") private var dense = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.picoTint) private var accent
     private var preview: String {
       if friend { return "@" + s.peer(r).name }
@@ -1128,6 +1154,9 @@ enum PicoFeedback {
               }
               if let n = r.unread, n > 0 {
                 Text(n > 99 ? "99+" : String(n)).font(.caption.bold().monospacedDigit())
+                  .contentTransition(.numericText()).animation(
+                    reduceMotion ? nil : .snappy, value: n
+                  )
                   .foregroundStyle(.white).padding(.horizontal, 5).frame(
                     minWidth: 19, minHeight: 19
                   ).background(r.pref?.quiet == true ? Color.gray : Color.red, in: Capsule())

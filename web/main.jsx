@@ -1,3 +1,5 @@
+import { Commands, positionMenu } from "./commands.jsx";
+import NumberFlow from "@number-flow/react";
 import { Toaster, toast as notify } from "sonner";
 import {
   useWall,
@@ -782,6 +784,7 @@ function App() {
   React.useLayoutEffect(() => {
     const el = menu.current;
     if (modal !== "消息" || !el || !anchor) return;
+    if (!windowsClient) return positionMenu(el, anchor);
     const place = (x, w, max) =>
       Math.max(
         8,
@@ -826,6 +829,11 @@ function App() {
       const k = e.key.toLowerCase();
       if (k === "k") {
         e.preventDefault();
+        if (!windowsClient) {
+          pick(false);
+          open("快捷搜索");
+          return;
+        }
         if (innerWidth <= 800) go("");
         requestAnimationFrame(() =>
           document.querySelector("aside .search input")?.focus(),
@@ -1386,7 +1394,7 @@ function App() {
         tab ||
         hidden ||
         !scope ||
-        (scope === 1 ? x.unread > 0 : scope === 2 ? !!x.title : !!x.pref?.pin),
+        (scope === 1 ? x.unread > 0 : !!x.title),
     );
   return (
     <div className={"layout " + (r ? "selected" : "")}>
@@ -1438,6 +1446,16 @@ function App() {
               value={q}
               onChange={(e) => query(e.target.value)}
             />
+            {!windowsClient && (
+              <button
+                className="command-key"
+                aria-label="快捷搜索"
+                title="快捷搜索"
+                onClick={() => open("快捷搜索")}
+              >
+                {/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}
+              </button>
+            )}
           </div>
           {!windowsClient && !tab && !hidden && (
             <Scopes scope={scope} setScope={setScope} />
@@ -1535,7 +1553,15 @@ function App() {
                 {x.pref?.pin && <PinMark size={13} />}
                 {x.pref?.quiet && <SilentMark size={13} />}
                 {x.unread > 0 && (
-                  <b className="count">{x.unread > 99 ? "99+" : x.unread}</b>
+                  <b className="count" aria-label={x.unread + " 条未读"}>
+                    {x.unread > 99 ? (
+                      "99+"
+                    ) : windowsClient ? (
+                      x.unread
+                    ) : (
+                      <NumberFlow value={x.unread} />
+                    )}
+                  </b>
                 )}
               </span>
             </small>
@@ -2183,7 +2209,26 @@ function App() {
           </>
         )}
       </section>
-      {modal && (
+      {modal === "快捷搜索" && (
+        <Commands
+          rooms={rooms}
+          title={title}
+          peer={peer}
+          open={open}
+          add={() => {
+            find(null);
+            open("添加好友");
+          }}
+          jump={(id) => {
+            setScope(0);
+            query("");
+            contacts(false);
+            reveal(false);
+            go(id);
+          }}
+        />
+      )}
+      {modal && modal !== "快捷搜索" && (
         <div
           className={
             (modal === "消息" ? "veil menu-layer " : "veil ") +

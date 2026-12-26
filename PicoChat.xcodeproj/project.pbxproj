@@ -167,8 +167,8 @@ D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourceco
 				PRODUCT_BUNDLE_IDENTIFIER = chat.picochat.client;
 				MARKETING_VERSION = 0.6;
 				CURRENT_PROJECT_VERSION = 7;
-				"MARKETING_VERSION[sdk=iphone*]" = 0.8;
-				"CURRENT_PROJECT_VERSION[sdk=iphone*]" = 10;
+				"MARKETING_VERSION[sdk=iphone*]" = 0.8.1;
+				"CURRENT_PROJECT_VERSION[sdk=iphone*]" = 11;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
@@ -197,8 +197,8 @@ D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourceco
 				PRODUCT_BUNDLE_IDENTIFIER = chat.picochat.client;
 				MARKETING_VERSION = 0.6;
 				CURRENT_PROJECT_VERSION = 7;
-				"MARKETING_VERSION[sdk=iphone*]" = 0.8;
-				"CURRENT_PROJECT_VERSION[sdk=iphone*]" = 10;
+				"MARKETING_VERSION[sdk=iphone*]" = 0.8.1;
+				"CURRENT_PROJECT_VERSION[sdk=iphone*]" = 11;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";

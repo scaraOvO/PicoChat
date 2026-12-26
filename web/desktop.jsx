@@ -75,7 +75,12 @@ export function Appearance({ open }) {
 }
 export function Keys() {
   return [
-    ["K", "搜索会话"],
+    [
+      "K",
+      new URLSearchParams(location.search).has("windows")
+        ? "搜索会话"
+        : "搜索会话与操作",
+    ],
     ["Shift F", "查找聊天记录"],
     ["Shift I", "会话资料"],
     ["Shift A", "添加好友"],

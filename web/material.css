@@ -525,3 +525,102 @@ body:not(.win) .layout .chat footer form button.primary:not(:disabled) {
 body:not(.win) .layout .chat .stream .message-row .bubble.joined {
   margin-bottom: 5px;
 }
+.cmd-shade {
+  position: fixed;
+  inset: 0;
+  background: #0a17264d;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  z-index: 32;
+}
+.cmd-panel {
+  position: fixed;
+  top: clamp(12px, 13dvh, 128px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(530px, 94vw);
+  border-radius: 24px;
+  border: 1px solid var(--border);
+  box-shadow: 0 16px 60px #0003;
+  z-index: 33;
+  background: var(--panel);
+  color: var(--ink);
+  overflow: hidden;
+}
+.cmd-line,
+.cmd-panel [cmdk-item] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.cmd-line {
+  padding: 8px 14px 8px 20px;
+  border-bottom: 1px solid var(--border);
+  color: var(--a);
+}
+.cmd-line input[cmdk-input] {
+  background: none;
+  outline: none;
+  flex: 1;
+  padding-inline: 0;
+  color: var(--ink);
+}
+.cmd-panel [cmdk-list] {
+  max-height: min(55dvh, 450px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  scroll-padding-block: 8px;
+}
+.cmd-panel [cmdk-group-heading],
+.cmd-panel [cmdk-empty] {
+  padding: 10px 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.cmd-panel [cmdk-item] {
+  padding: 12px 14px;
+  cursor: pointer;
+  border-radius: 14px;
+}
+.cmd-panel [cmdk-item] span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmd-panel [cmdk-item] svg {
+  width: 19px;
+  height: 19px;
+  color: var(--a);
+}
+.cmd-panel [cmdk-item]:not([data-selected="true"]) svg:last-child {
+  visibility: hidden;
+}
+.cmd-panel [cmdk-item][data-selected="true"] {
+  background: var(--light);
+}
+body:not(.win) aside .command-key {
+  padding: 5px 8px;
+  font-size: 12px;
+  width: auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  white-space: nowrap;
+}
+body:not(.win) aside .search input {
+  flex: 1;
+}
+@media (max-width: 800px) {
+  .cmd-panel {
+    top: max(12px, env(safe-area-inset-top));
+  }
+  .cmd-panel [cmdk-list] {
+    max-height: 42dvh;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cmd-panel [cmdk-root] {
+    animation: floatin 0.16s ease-out;
+  }
+}

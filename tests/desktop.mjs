@@ -76,10 +76,20 @@ try {
     () => Math.abs(document.querySelector("aside").offsetWidth - 308) < 2,
   );
   await a.keyboard.press("Control+k");
-  await a.waitForFunction(
-    () =>
-      document.querySelector("aside .search input") === document.activeElement,
-  );
+  const command = a.getByPlaceholder("搜索会话与操作");
+  await command.fill("个人设置");
+  await command.press("Enter");
+  await a.locator(".modal.preferences").waitFor();
+  await a.keyboard.press("Escape");
+  assert.deepEqual(await a.locator(".scopes button").allTextContents(), [
+    "全部",
+    "未读",
+    "群聊",
+  ]);
+  await a.getByTitle("快捷搜索", { exact: true }).click();
+  await command.fill("小桃");
+  await command.press("Enter");
+  await command.waitFor({ state: "hidden" });
   await a.locator("footer input").fill("明天下午有空吗？");
   await a.getByTitle("发送", { exact: true }).click();
   await b.locator(".stream .bubble:not(.preview)").first().waitFor();
@@ -162,7 +172,34 @@ try {
   await a.locator(".drawer").waitFor();
   await a.keyboard.press("Escape");
   assert(await a.locator("footer input").isVisible());
-  console.log("Desktop and mobile web UI OK");
+  await a.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+  await a.context().setOffline(true);
+  await a.reload({ waitUntil: "domcontentloaded" });
+  await a.locator(".scopes button").last().click();
+  assert.equal(await a.locator("aside .thread").count(), 0);
+  await a.locator(".scopes button").first().click();
+  await a.locator(".command-key").click();
+  await command.fill("小桃");
+  await command.press("Enter");
+  const cached = a
+    .locator(".bubble.mine")
+    .filter({ hasText: "明天下午有空吗？" });
+  await cached.waitFor();
+  await cached.getByLabel("消息操作").click();
+  const menu = a.locator(".message-menu");
+  await menu.waitFor();
+  const box = await menu.boundingBox();
+  assert(
+    box.x >= 0 &&
+      box.y >= 0 &&
+      box.x + box.width <= 390 &&
+      box.y + box.height <= 844,
+  );
+  await a.keyboard.press("Escape");
+  await a.context().setOffline(false);
+  console.log(
+    "Desktop, mobile, offline commands, cached chat and menu bounds OK",
+  );
 } finally {
   await browser.close();
 }

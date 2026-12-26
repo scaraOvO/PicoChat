@@ -132,7 +132,7 @@ export function Welcome({ start, group }) {
 export function Scopes({ scope, setScope }) {
   return (
     <div className="scopes" role="group" aria-label="会话筛选">
-      {["全部", "未读", "群聊", "置顶"].map((name, i) => (
+      {["全部", "未读", "群聊"].map((name, i) => (
         <button
           key={name}
           aria-pressed={scope === i}
