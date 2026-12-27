@@ -33,6 +33,7 @@ struct Person: Codable, Identifiable {
   let uid: Int
   var id: Int { uid }
   var name = "", nick = "", avatar = "", badge = "", bio = "", status = ""
+  var mood: String?, moodUntil: Double?
   var ownedBadges: [String]?, wornBadges: [String]?
   var notes: [String: String]?
   var email: String?
@@ -54,6 +55,7 @@ struct Room: Codable, Identifiable, Hashable {
   let room: String, members: [Int], admins: [Int], muted: [Int], owner: Int?, title: String?,
     last: String, time: Double
   var id: String { room }
+  var memories: [String: String]?
   var lastFrom: Int?
   var wallpaper: String?, wallOffer: WallOffer?
   var shared: Bool?
@@ -91,7 +93,7 @@ struct History: Decodable {
 }
 struct TouchPoint: Codable, Equatable { let x: Double, y: Double }
 struct Event: Decodable {
-  var touch: TouchPoint?, cursor: Int?, activity: String?
+  var touch: TouchPoint?, cursor: Int?, selectionEnd: Int?, activity: String?
   var mid: String?, widget: ChatWidget?
   let type: String, room: String?, uid: Int?, text: String?, pat: Int?, committed: String?
 }
@@ -209,6 +211,7 @@ struct Failure: LocalizedError { var errorDescription: String? }
   #endif
   var hasMore = false
   var loadingOlder = false
+  var ends = [Int: Int]()
   var cursor = [Int: Int]()
   var contactPoint: TouchPoint?
   private var touchExpiry: Task<Void, Never>?
@@ -219,6 +222,7 @@ struct Failure: LocalizedError { var errorDescription: String? }
         hasMore = false
         contactPoint = nil
         cursor = [:]
+        ends = [:]
       }
     }
   }
@@ -399,6 +403,7 @@ struct Failure: LocalizedError { var errorDescription: String? }
     listener?.cancel()
     socket?.cancel(with: .goingAway, reason: nil)
     listener = Task {
+      var delay = 1
       while !Task.isCancelled && !token.isEmpty {
         guard let url = URL(string: "ws" + base.dropFirst(4) + "/live") else { return }
         let ws = URLSession.shared.webSocketTask(with: url)
@@ -409,6 +414,7 @@ struct Failure: LocalizedError { var errorDescription: String? }
           while !Task.isCancelled {
             let msg = try await ws.receive()
             guard case .string(let text) = msg, !Task.isCancelled else { continue }
+            delay = 1
             connected = true
             let ev = try JSONDecoder().decode(Event.self, from: Data(text.utf8))
             if ev.type == "touch", ev.room == selected {
@@ -435,9 +441,14 @@ struct Failure: LocalizedError { var errorDescription: String? }
               if ev.committed != nil && current.owner == nil && writing[uid] != nil { continue }
               expiry[uid]?.cancel()
               cursor[uid] = ev.cursor
+              ends[uid] = ev.selectionEnd
               writing[uid] =
                 value.isEmpty
-                ? nil : ev.activity == "voice" ? "正在录音…" : ev.activity == "photo" ? "正在选图…" : value
+                ? nil
+                : [
+                  "voice": "正在录音…", "photo": "正在选图…", "emoji": "正在选表情…", "file": "正在选文件…",
+                  "upload": "正在上传…", "edit": "正在编辑…",
+                ][ev.activity ?? ""] ?? value
               expiry[uid] = Task {
                 try? await Task.sleep(for: .seconds(5))
                 if !Task.isCancelled { writing[uid] = nil }
@@ -452,18 +463,22 @@ struct Failure: LocalizedError { var errorDescription: String? }
             reset()
             return
           }
-          try? await Task.sleep(for: .seconds(2))
+          try? await Task.sleep(for: .milliseconds(delay * 1000 + Int.random(in: 0...400)))
+          delay = min(30, delay * 2)
         }
       }
     }
   }
-  func typing(_ text: String, in r: Room, position: Int? = nil, activity: String = "") {
+  func typing(
+    _ text: String, in r: Room, position: Int? = nil, end: Int? = nil, activity: String = ""
+  ) {
     guard
       text.isEmpty || r.owner != nil || (typewriter && r.shared != false && r.pref?.typing != false)
     else { return }
     let value = r.owner != nil && !text.isEmpty ? "…" : text
     signal([
-      "room": r.id, "text": value, "cursor": position ?? value.utf16.count, "activity": activity,
+      "room": r.id, "text": value, "cursor": r.owner == nil ? position ?? value.utf16.count : 0,
+      "end": r.owner == nil ? end ?? position ?? value.utf16.count : 0, "activity": activity,
     ])
   }
   func modify(_ op: String, _ data: [String: Any]) async throws {

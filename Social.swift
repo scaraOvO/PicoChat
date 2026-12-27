@@ -51,6 +51,7 @@
           }
           Text("@" + p.name + " · " + String(p.uid)).foregroundStyle(.secondary)
           Text(p.bio)
+          MoodLine(person: s.user(p.uid))
         }.frame(maxWidth: .infinity).padding().listRowBackground(Color.clear)
         if p.uid == s.me.uid {
           if let qr {
@@ -66,6 +67,7 @@
             ShareLink(item: url) { Label("分享好友链接", systemImage: "qrcode") }
           }
         } else if let room {
+          PairSpace(room: room, peer: p)
           Section("互动统计") {
             LabeledContent(
               "相识天数",
@@ -1245,6 +1247,169 @@
       ).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 21)).clipShape(
         RoundedRectangle(cornerRadius: 21)
       ).contentShape(Rectangle())
+    }
+  }
+#endif
+
+#if os(iOS)
+  struct MoodLine: View {
+    let person: Person
+    var body: some View {
+      if let mood = person.mood, let until = person.moodUntil {
+        TimelineView(.periodic(from: .now, by: 15)) { ctx in
+          if until > ctx.date.timeIntervalSince1970 * 1000 {
+            Text(mood).font(.caption).lineLimit(1).foregroundStyle(.secondary)
+          }
+        }
+      }
+    }
+  }
+  struct MoodEditor: View {
+    @Environment(Session.self) var s
+    @Environment(\.dismiss) var dismiss
+    @State var text = ""
+    @State var duration = 60
+    func save(_ v: String) {
+      s.run {
+        try await s.modify("mood", ["text": v, "minutes": duration])
+        dismiss()
+      }
+    }
+    var body: some View {
+      Form {
+        TextField("自定义状态", text: $text)
+        ForEach(["🎧 听歌", "💻 工作", "🌙 休息", "📚 学习"], id: \.self) { v in Button(v) { text = v } }
+        Picker("持续时间", selection: $duration) {
+          Text("30 分钟").tag(30)
+          Text("1 小时").tag(60)
+          Text("4 小时").tag(240)
+          Text("24 小时").tag(1440)
+        }
+        Button("保存") { save(text) }.disabled(text.isEmpty || text.utf16.count > 48)
+        Button("清除状态", role: .destructive) { save("") }
+      }.navigationTitle("临时状态").onAppear {
+        if (s.me.moodUntil ?? 0) > Date().timeIntervalSince1970 * 1000 { text = s.me.mood ?? "" }
+      }
+    }
+  }
+  struct PairSpace: View {
+    @Environment(Session.self) var s
+    let room: Room, peer: Person
+    @State var text = ""
+    var body: some View {
+      let notes = s.rooms.first { $0.id == room.id }?.memories ?? [:]
+      Section("好友专属空间") {
+        Text(notes[String(peer.uid)] ?? "对方还没有留言").foregroundStyle(.secondary)
+        TextField("给对方留句话", text: $text, axis: .vertical)
+        Button(text.isEmpty ? "移除留言" : "保存留言") {
+          s.run { try await s.modify("space", ["room": room.id, "text": text]) }
+        }.disabled(text.utf16.count > 180 || text == (notes[String(s.me.uid)] ?? ""))
+      }.onAppear { text = notes[String(s.me.uid)] ?? "" }
+    }
+  }
+  struct GalleryView: View {
+    @Environment(Session.self) var s
+    @Environment(\.dismiss) var dismiss
+    let first: Media, room: String, url: URL?
+    @State var index = 0
+    @State var photos = [Media]()
+    var body: some View {
+      ZStack {
+        Color.black.ignoresSafeArea()
+        TabView(selection: $index) {
+          ForEach(photos.indices, id: \.self) { i in
+            PhotoZoom(file: photos[i], room: room, local: photos[i].key == first.key ? url : nil)
+              .tag(i)
+          }
+        }.tabViewStyle(.page(indexDisplayMode: .never))
+        VStack {
+          HStack {
+            Button {
+              dismiss()
+            } label: {
+              Image(systemName: "xmark.circle.fill").font(.title)
+            }
+            Spacer()
+            Text("\(index+1) / \(photos.count)").monospacedDigit()
+          }.padding()
+          Spacer()
+        }.foregroundStyle(.white)
+      }.onAppear {
+        photos = s.rows.compactMap { $0.room == room ? $0.file : nil }.filter {
+          $0.mime.hasPrefix("image/")
+        }
+        if let i = photos.firstIndex(where: { $0.key == first.key }) {
+          index = i
+        } else {
+          photos = [first]
+        }
+      }
+    }
+  }
+  private struct PhotoZoom: View {
+    @Environment(Session.self) var s
+    @Environment(\.dismiss) var dismiss
+    let file: Media, room: String, local: URL?
+    @State var image: UIImage?
+    @State var failed = false
+    @State var scale: CGFloat = 1
+    @State var start: CGFloat = 1
+    @State var offset = CGSize.zero
+    @State var prior = CGSize.zero
+    var body: some View {
+      ZStack {
+        if let image {
+          Image(uiImage: image).resizable().scaledToFit().scaleEffect(scale).offset(offset)
+            .onTapGesture(count: 2) {
+              withAnimation {
+                scale = scale > 1 ? 1 : 2.5
+                start = scale
+                offset = .zero
+                prior = .zero
+              }
+            }
+            .gesture(
+              MagnificationGesture().onChanged { scale = max(1, min(6, start * $0)) }.onEnded { _ in
+                start = scale
+                if scale == 1 {
+                  offset = .zero
+                  prior = .zero
+                }
+              }
+            )
+            .simultaneousGesture(
+              DragGesture().onChanged { v in
+                if scale > 1 {
+                  offset = CGSize(
+                    width: prior.width + v.translation.width,
+                    height: prior.height + v.translation.height)
+                }
+              }.onEnded { v in
+                prior = offset
+                if scale == 1 && v.translation.height > 110
+                  && v.translation.height > abs(v.translation.width)
+                {
+                  dismiss()
+                }
+              })
+        } else if failed {
+          Text("图片不可用").foregroundStyle(.white)
+        } else {
+          ProgressView().tint(.white)
+        }
+      }.task(id: file.key) {
+        if let local, let img = UIImage(contentsOfFile: local.path) {
+          image = img
+          return
+        }
+        do {
+          let v = try await s.json("download", ["room": room, "key": file.key])
+          if let raw = v["data"] as? String, let bytes = Data(base64Encoded: raw) {
+            image = UIImage(data: bytes)
+          }
+          failed = image == nil
+        } catch { failed = true }
+      }
     }
   }
 #endif

@@ -237,6 +237,7 @@ struct MediaView: View {
   @Environment(Session.self) var s
   let media: Media, room: String
   var small = false
+  @State private var viewing = false
   @State private var preview: Image?
   @State private var url: URL?
   @State private var player: AVPlayer?
@@ -248,6 +249,12 @@ struct MediaView: View {
           maxWidth: small ? 64 : media.sticker == true ? 130 : 240,
           maxHeight: small ? 64 : media.sticker == true ? 130 : 240
         ).clipShape(RoundedRectangle(cornerRadius: 14))
+          #if os(iOS)
+            .onTapGesture { if !small { viewing = true } }
+            .fullScreenCover(isPresented: $viewing) {
+              GalleryView(first: media, room: room, url: url).environment(s)
+            }
+          #endif
       }
       if let player {
         VideoPlayer(player: player).frame(width: 230, height: 160).clipShape(
@@ -361,7 +368,7 @@ struct ChatOptions: View {
     let protect: () -> Void
     let submit: () -> Void
     let expanded: Bool
-    let position: (Int) -> Void
+    let position: (Int, Int) -> Void
     final class Field: UITextView, UITextViewDelegate {
       var parent: SafeComposer?
       override func paste(_ sender: Any?) {
@@ -369,8 +376,11 @@ struct ChatOptions: View {
         super.paste(sender)
       }
       func textViewDidChangeSelection(_ view: UITextView) {
-        let pos = view.selectedRange.location
-        DispatchQueue.main.async { [weak self] in self?.parent?.position(pos) }
+        guard view.markedTextRange == nil else { return }
+        let selection = view.selectedRange
+        let pos = selection.location
+        DispatchQueue.main.async { [weak self] in self?.parent?.position(pos, NSMaxRange(selection))
+        }
       }
       func textViewDidChange(_ view: UITextView) { parent?.value = text ?? "" }
     }
@@ -404,7 +414,7 @@ struct ChatOptions: View {
     let protect: () -> Void
     let submit: () -> Void
     let expanded: Bool
-    let position: (Int) -> Void
+    let position: (Int, Int) -> Void
     final class Editor: NSTextView, NSTextViewDelegate {
       var parent: SafeComposer?
       override func paste(_ sender: Any?) {
@@ -488,12 +498,20 @@ struct ChatBubble: View {
   @State private var replacement = ""
   @State private var originalEdit = 0.0
   @Environment(Session.self) var s
+  let multi: () -> Void, keyword: String
   let m: Message, r: Room, joined: Bool
   let quote: (Message) -> Void
   let forward: (Message) -> Void
   let open: (String) -> Void
   let pat: (Int) -> Void
   let secretChat: () -> Void
+  private func highlighted(_ value: String) -> AttributedString {
+    var text = AttributedString(value)
+    if !keyword.isEmpty, let range = text.range(of: keyword, options: .caseInsensitive) {
+      text[range].backgroundColor = Color.yellow.opacity(0.55)
+    }
+    return text
+  }
   var mine: Bool { m.from == s.me.uid }
   var emojiOnly: Bool {
     let scalars = m.text.unicodeScalars
@@ -713,7 +731,7 @@ struct ChatBubble: View {
                   }
                 }.accessibilityElement(children: .ignore).accessibilityLabel(m.text)
               } else {
-                Text(m.text).font(emojiOnly ? .largeTitle : .body)
+                Text(highlighted(m.text)).font(emojiOnly ? .largeTitle : .body)
               }
             }
           #else
@@ -802,6 +820,7 @@ struct ChatBubble: View {
           }
         }.controlGroupStyle(.compactMenu)
         #if os(iOS)
+          if m.box == nil { Button("多选", systemImage: "checkmark.circle", action: multi) }
           Menu("更多回应", systemImage: "face.smiling") {
             ForEach(["👍", "❤️", "😂", "🎉", "😮", "😢", "🥺", "🤣", "🔥", "🙏", "👏", "🤔"], id: \.self) {
               emoji in

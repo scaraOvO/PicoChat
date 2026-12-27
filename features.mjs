@@ -183,7 +183,10 @@ export async function features({
       }
     }
     const others = await users
-      .find({ _id: { $in: r.members, $ne: uid }, banned: { $ne: true } })
+      .find(
+        { _id: { $in: r.members, $ne: uid }, banned: { $ne: true } },
+        { projection: { _id: 1, ["prefs." + r._id]: 1 } },
+      )
       .toArray();
     const ids = others
       .filter((x) => !pref(x, r._id).quiet && !pref(x, r._id).hidden)
@@ -706,8 +709,18 @@ export async function features({
       }
       case "send": {
         check(canSpeak(r, uid), "你已被禁言");
+        // Stable primary key for retries, scoped to the sender and conversation.
+        const mid = b.clientId
+          ? digest(JSON.stringify([uid, rid, str(b.clientId, 80)])).slice(0, 48)
+          : id();
+        if (b.clientId) {
+          if (await messages.findOne({ _id: mid }, { projection: { _id: 1 } }))
+            return { mid };
+          if (await jobs.findOne({ _id: mid }, { projection: { _id: 1 } }))
+            return { scheduled: true };
+        }
         const msg = {
-          _id: id(),
+          _id: mid,
           room: rid,
           from: uid,
           text: str(b.text ?? "", 4000, 0),
@@ -827,6 +840,32 @@ export async function features({
           return { scheduled: true };
         }
         return deliver(r, msg);
+      }
+      case "batch": {
+        check(
+          ["star", "delete"].includes(cmd) &&
+            Array.isArray(b.ids) &&
+            b.ids.length > 0 &&
+            b.ids.length <= 50 &&
+            b.ids.every((x) => typeof x === "string"),
+        );
+        const filter = {
+          ...visible(uid, rid),
+          _id: { $in: b.ids },
+          recalled: { $ne: true },
+          burn: { $ne: true },
+          box: null,
+        };
+        check(
+          (await messages.countDocuments(filter)) === b.ids.length,
+          "部分消息已不可用",
+        );
+        await messages.updateMany(filter, {
+          $addToSet: { [cmd === "star" ? "stars" : "hidden"]: uid },
+        });
+        changed(rid);
+        refresh([uid]);
+        return;
       }
       case "message": {
         const m = await get(b.mid),

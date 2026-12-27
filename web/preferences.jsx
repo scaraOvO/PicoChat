@@ -85,6 +85,7 @@ export function Preferences({
   more,
   onSave,
   badgeEditor,
+  moodEditor,
   typewriter,
   notify,
   hidden,
@@ -145,6 +146,7 @@ export function Preferences({
             保存资料
           </button>
         </form>
+        {moodEditor}
         {badgeEditor}
         <h3>聊天记录</h3>
         {archive}

@@ -20,6 +20,9 @@ struct Chat: View {
   @State private var previousColumns = NavigationSplitViewVisibility.all
   @State private var expanded = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State var picked = Set<String>()
+  @State var confirmDelete = false
+  @State var hit = ""
   @State var caret = 0
   @State var draft = ""
   @State var privacy = false
@@ -87,7 +90,7 @@ struct Chat: View {
         timeline.transition(.opacity.combined(with: .move(edge: .top)))
         if !filtering && !writers.isEmpty { typingPanel }
       }
-      composer
+      if picked.isEmpty { composer } else { bulkBar }
     }
     #if os(iOS)
       .background(Color(pico: r.pref?.background).opacity(r.wallpaper == nil ? 0.35 : 0)).animation(
@@ -138,6 +141,7 @@ struct Chat: View {
               Text(s.title(r)).font(.headline).lineLimit(1)
               if r.owner == nil { BadgeStrip(person: s.peer(r), size: 15) }
             }
+            if r.owner == nil { MoodLine(person: s.peer(r)) }
             Text(r.owner == nil ? s.peer(r).status : String(r.members.count) + " 人").font(
               .caption
             )
@@ -198,10 +202,19 @@ struct Chat: View {
         sheet = ""
       }
     }
+    .onChange(of: sheet) { old, next in
+      if next == "表情包" && !privacy { s.typing("…", in: r, activity: "emoji") }
+      if old == "表情包" { s.typing("", in: r) }
+    }
+    .onChange(of: picker) { if !privacy { s.typing(picker ? "…" : "", in: r, activity: "file") } }
     .onChange(of: photos) { if !photos { s.typing("", in: r) } }
     .onChange(of: filtering) {
       if filtering {
-        s.run { while s.hasMore && !s.loadingOlder && s.selected == r.id { try await s.older() } }
+        s.run {
+          while filtering && s.hasMore && !s.loadingOlder && s.selected == r.id {
+            try await s.older()
+          }
+        }
       }
     }
     .onChange(of: draft) { _, v in
@@ -229,6 +242,8 @@ struct Chat: View {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        if !privacy { s.typing("…", in: r, activity: "upload") }
+        defer { s.typing("", in: r) }
         file = try await s.upload(data, url.lastPathComponent)
       }
     }
@@ -242,6 +257,8 @@ struct Chat: View {
       do {
         let media = try await item.pickedMedia()
         try Task.checkCancellation()
+        if !privacy { s.typing("…", in: r, activity: "upload") }
+        defer { s.typing("", in: r) }
         let uploaded = try await s.upload(media.data, media.name)
         try Task.checkCancellation()
         file = uploaded
@@ -261,7 +278,19 @@ struct Chat: View {
   }
   var searchPanel: some View {
     VStack {
-      TextField("搜索消息", text: $query)
+      HStack {
+        TextField("搜索消息", text: $query)
+        let results = filtered
+        Text(String(results.count)).font(.caption.monospacedDigit())
+        ForEach([-1, 1], id: \.self) { step in
+          Button {
+            let i = results.firstIndex { $0.id == hit } ?? (step == 1 ? -1 : 0)
+            hit = results[(i + results.count + step) % results.count].id
+          } label: {
+            Image(systemName: step == 1 ? "chevron.down" : "chevron.up")
+          }.disabled(results.isEmpty)
+        }
+      }.onChange(of: query) { hit = "" }
       HStack {
         Picker("发送者", selection: $sender) {
           Text("全部").tag(0)
@@ -325,6 +354,7 @@ struct Chat: View {
                   }
                 #endif
                 ChatBubble(
+                  multi: { picked = [m.id] }, keyword: filtering ? query : "",
                   m: m, r: r, joined: joined && !breakAfterNotice(i, list), quote: { quote = $0 },
                   forward: {
                     forwarded = $0
@@ -339,6 +369,26 @@ struct Chat: View {
                     sheet = "密聊"
                   }
                 )
+                .overlay {
+                  if !picked.isEmpty {
+                    Button {
+                      if picked.contains(m.id) {
+                        picked.remove(m.id)
+                      } else if picked.count < 50 {
+                        picked.insert(m.id)
+                      }
+                    } label: {
+                      ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 14).fill(
+                          picked.contains(m.id) ? Color.accentColor.opacity(0.16) : Color.clear)
+                        Image(
+                          systemName: picked.contains(m.id) ? "checkmark.circle.fill" : "circle"
+                        ).font(.title2).background(.regularMaterial, in: Circle())
+                      }.contentShape(Rectangle())
+                    }.disabled(m.box != nil || m.burn == true || m.recalled == true)
+                  }
+                }
+                .background(filtering && hit == m.id ? Color.yellow.opacity(0.17) : Color.clear)
                 .padding(.top, joined ? -7 : 0)
                 #if os(iOS)
                   .modifier(ReplySwipe(enabled: m.burn != true && m.recalled != true) { quote = m })
@@ -378,6 +428,9 @@ struct Chat: View {
                 if #unavailable(iOS 18, macOS 15) { trackBottom(near) }
               }
           }
+        }
+        .onChange(of: hit) {
+          if !hit.isEmpty { withAnimation { proxy.scrollTo(hit, anchor: .center) } }
         }
         .coordinateSpace(name: "chatViewport")
         .modifier(HistoryPosition(follow: atBottom && !filtering, update: trackBottom))
@@ -456,26 +509,32 @@ struct Chat: View {
           Text("正在输入…").font(.caption).foregroundStyle(.secondary)
         } else if let text = s.writing[id] {
           VStack(alignment: .leading, spacing: 2) {
-            if text == "正在录音…" || text == "正在选图…" {
+            if text.hasPrefix("正在") && text.hasSuffix("…") {
               Text(text).font(.caption).foregroundStyle(.secondary)
             } else {
               HStack(spacing: 5) {
                 Text("正在输入").foregroundStyle(.secondary)
                 if !privacy && !draft.isEmpty {
                   Label(draft == text ? "心有灵犀" : "默契输入", systemImage: "heart.fill")
-                    .foregroundStyle(.pink)
+                    .foregroundStyle(.pink).symbolEffect(.bounce, value: draft == text)
                 }
               }.font(.caption2)
               let offset = max(0, min(s.cursor[id] ?? text.utf16.count, text.utf16.count))
               let ix = String.Index(utf16Offset: offset, in: text)
+              let end = String.Index(
+                utf16Offset: min(text.utf16.count, max(offset, s.ends[id] ?? offset)), in: text)
               HStack(spacing: 2) {
                 Text(String(text[..<ix])).truncationMode(.head)
+                if end > ix {
+                  Text(String(text[ix..<end])).background(Color.accentColor.opacity(0.28))
+                }
                 Cursor()
-                if ix != text.endIndex { Text(String(text[ix...])).truncationMode(.tail) }
-              }.font(.subheadline).lineLimit(1)
+                if end != text.endIndex { Text(String(text[end...])).truncationMode(.tail) }
+              }.font(.subheadline).lineLimit(1).id(text).transition(
+                .opacity.combined(with: .offset(y: 3)))
             }
-          }
-          .matchedGeometryEffect(id: "live-\(id)-\(text)", in: morph, properties: .position)
+          }.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: text)
+            .matchedGeometryEffect(id: "live-\(id)-\(text)", in: morph, properties: .position)
         }
       }.padding(.vertical, 7).padding(.horizontal, 11)
         .modifier(MessageGlass(radius: 20))
@@ -501,10 +560,10 @@ struct Chat: View {
         SafeComposer(
           value: $draft, hint: muted ? "已禁言" : privacy ? "隐私输入" : "消息",
           protect: pastedText, submit: send, expanded: expanded,
-          position: { pos in
+          position: { pos, end in
             caret = pos
             if !privacy && !draft.isEmpty && !sensitive(draft) {
-              s.typing(draft, in: r, position: pos)
+              s.typing(draft, in: r, position: pos, end: end)
             }
           }
         )
@@ -543,7 +602,7 @@ struct Chat: View {
           #endif
           Button("照片或视频", systemImage: "photo") {
             spoiler = false
-            s.typing("…", in: r, activity: "photo")
+            if !privacy { s.typing("…", in: r, activity: "photo") }
             photos = true
           }
           Button("文件", systemImage: "paperclip") {
@@ -578,7 +637,7 @@ struct Chat: View {
           HStack(spacing: 14) {
             Icon("photo", "照片或视频") {
               spoiler = false
-              s.typing("…", in: r, activity: "photo")
+              if !privacy { s.typing("…", in: r, activity: "photo") }
               photos = true
             }
             Icon("mic", "语音") { sheet = "语音" }
@@ -636,6 +695,25 @@ struct Chat: View {
         .modifier(MessageGlass(radius: 25)).padding(12)
       #endif
   }
+  func batch(_ cmd: String) {
+    let ids = Array(picked)
+    s.run {
+      try await s.modify("batch", ["room": r.id, "cmd": cmd, "ids": ids])
+      picked = []
+    }
+  }
+  var bulkBar: some View {
+    HStack {
+      Button("取消") { picked = [] }
+      Text(String(picked.count) + "/50").font(.caption)
+      Spacer()
+      Icon("star", "收藏") { batch("star") }
+      Icon("arrowshape.turn.up.right", "转发") { sheet = "转发" }
+      Icon("trash", "删除") { confirmDelete = true }
+    }.padding().modifier(GlassBar()).padding().confirmationDialog(
+      "仅删除自己的记录", isPresented: $confirmDelete
+    ) { Button("删除所选消息", role: .destructive) { batch("delete") } }
+  }
   func toggleEditor() {
     withAnimation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.06)) {
       expanded.toggle()
@@ -690,7 +768,17 @@ struct Chat: View {
     case "转发":
       List(s.rooms) { x in
         Button(s.title(x)) {
-          if let forwarded {
+          if !picked.isEmpty {
+            let ids = s.rows.filter { picked.contains($0.id) }.map(\.id)
+            sheet = ""
+            s.run {
+              for id in ids {
+                _ = try await s.call("send", ["room": x.id, "source": r.id, "forward": id])
+                picked.remove(id)
+              }
+              try await s.refresh()
+            }
+          } else if let forwarded {
             s.run {
               try await s.modify("send", ["room": x.id, "source": r.id, "forward": forwarded.id])
               sheet = ""
@@ -790,6 +878,7 @@ struct Chat: View {
     clear()
   }
   func sendBody(_ body: [String: Any]) {
+    let body = body.merging(["clientId": UUID().uuidString]) { old, _ in old }
     let x = PendingMessage(body: body)
     pending.append(x)
     s.run {

@@ -116,6 +116,8 @@ function profile(u) {
     badge: badgeNames.get(wornBadges[0]) ?? "",
     wornBadges,
     bio,
+    mood: !u.banned && u.moodUntil > Date.now() ? u.mood : undefined,
+    moodUntil: !u.banned && u.moodUntil > Date.now() ? u.moodUntil : undefined,
     status:
       !u.banned && !u.invisible && [...sockets].some((s) => s.uid === uid)
         ? "在线"
@@ -318,6 +320,31 @@ async function action(op, b, u, token) {
     return r;
   };
   switch (op) {
+    case "mood": {
+      const mood = str(b.text, 48, 0).trim();
+      check([30, 60, 240, 1440].includes(b.minutes));
+      await users.updateOne(
+        { _id: uid },
+        {
+          $set: { mood, moodUntil: mood ? Date.now() + 60000 * b.minutes : 0 },
+        },
+      );
+      await presence(uid);
+      refresh([uid]);
+      return;
+    }
+    case "space": {
+      const r = await room();
+      check(!r.owner && r.members.length === 2);
+      const text = str(b.text, 180, 0).trim();
+      const key = "memories." + uid;
+      await rooms.updateOne(
+        { _id: rid },
+        text ? { $set: { [key]: text } } : { $unset: { [key]: 1 } },
+      );
+      refresh(r.members);
+      return;
+    }
     case "logout":
       await sessions.deleteOne({ _id: digest(token) });
       for (const s of sockets) if (s.token === token) s.close(4001);
@@ -887,9 +914,17 @@ wss.on("connection", (s) => {
             !r.owner && Number.isInteger(b.cursor)
               ? Math.max(0, Math.min(b.text.length, b.cursor))
               : undefined,
-          activity: ["voice", "photo"].includes(b.activity)
-            ? b.activity
-            : undefined,
+          selectionEnd:
+            !r.owner && Number.isInteger(b.end) && b.text
+              ? Math.min(b.text.length, Math.max(0, b.end))
+              : undefined,
+          activity:
+            !r.owner &&
+            ["voice", "photo", "emoji", "upload", "file", "edit"].includes(
+              b.activity,
+            )
+              ? b.activity
+              : undefined,
           room: r._id,
           uid: s.uid,
           text: r.owner ? (b.text ? "…" : "") : b.text,

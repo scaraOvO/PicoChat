@@ -511,6 +511,12 @@ struct Root: View {
             } label: {
               Label("我的徽章", systemImage: "rosette")
             }
+            NavigationLink {
+              MoodEditor()
+            } label: {
+              Label("临时状态", systemImage: "clock.badge.checkmark")
+              MoodLine(person: s.me)
+            }
             MessageLibrary()
           }
           Section {

@@ -1,3 +1,4 @@
+import { Mood, Space } from "./plus.jsx";
 import { Badges } from "./badges.jsx";
 import { PlaceCard, PlacePicker } from "./places.jsx";
 import React, { useState as state, useEffect as effect, useRef } from "react";
@@ -544,7 +545,10 @@ export function Home({ pictures, p, me, avatar, room, label, add, run }) {
       <small>
         @{p.name} · {p.uid}
       </small>
-      <p>{p.bio}</p>
+      <p>
+        {p.bio}
+        <Mood p={p} />
+      </p>
       {qr && (
         <a
           href={qr.url}
@@ -567,6 +571,7 @@ export function Home({ pictures, p, me, avatar, room, label, add, run }) {
       )}
       {room && (
         <>
+          <Space room={room} me={me} p={p} run={run} />
           <button className="link" onClick={() => pictures(room.room)}>
             共同相册 ↗
           </button>

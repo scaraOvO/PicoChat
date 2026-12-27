@@ -1,3 +1,4 @@
+import { Viewer, Mood, MoodEditor, Highlight, LiveText } from "./plus.jsx";
 import { Badges, BadgePicker } from "./badges.jsx";
 import { Commands, positionMenu } from "./commands.jsx";
 import NumberFlow from "@number-flow/react";
@@ -358,7 +359,7 @@ function AvatarPhoto({ src, fallback }) {
     fallback
   );
 }
-function Attachment({ file, room, sticker = false }) {
+function Attachment({ file, room, sticker = false, view }) {
   const [url, set] = state("");
   const box = useRef(null),
     [shown, show] = state(false);
@@ -400,7 +401,18 @@ function Attachment({ file, room, sticker = false }) {
       }
     >
       {url && file.mime.startsWith("image/") && (
-        <img src={url} alt={file.name} />
+        <img
+          src={url}
+          alt={file.name}
+          onClick={
+            view
+              ? (e) => {
+                  e.stopPropagation();
+                  view(file, url);
+                }
+              : undefined
+          }
+        />
       )}
       {url && file.mime.startsWith("video/") && (
         <video preload="metadata" controls src={url} />
@@ -435,6 +447,24 @@ function Once({ text, close }) {
   );
 }
 function App() {
+  const [slide, showSlide] = state(null),
+    [picked, pickIDs] = state([]),
+    [hit, locate] = state(-1);
+  function view(files, room) {
+    return (file, url) => {
+      const photos = files
+        .map((x) => x.file)
+        .filter((x) => x?.mime.startsWith("image/"));
+      showSlide({
+        files: photos,
+        i: photos.findIndex((x) => x.key === file.key),
+        key: file.key,
+        room,
+        url,
+      });
+    };
+  }
+
   const [files, stage] = state([]),
     [dragging, drag] = state(false);
   const photoTimer = useRef(),
@@ -613,7 +643,9 @@ function App() {
   }
   effect(() => {
     let stop = false,
-      retry;
+      retry,
+      refreshTimer,
+      failures = 0;
     function connect() {
       const w = (ws.current = new WebSocket(
         location.origin.replace("http", "ws") + "/live",
@@ -627,9 +659,15 @@ function App() {
         write({});
         online(false);
         offlineSet(true);
-        if (!stop) retry = setTimeout(connect, 2000);
+        if (!stop)
+          retry = setTimeout(
+            connect,
+            Math.min(30000, 1000 * 2 ** Math.min(5, failures++)) +
+              Math.random() * 400,
+          );
       };
       w.onmessage = (e) => {
+        failures = 0;
         let v = JSON.parse(e.data);
         if (v.type === "touch") {
           window.dispatchEvent(new CustomEvent("pico-touch", { detail: v }));
@@ -643,7 +681,13 @@ function App() {
                 : m,
             ),
           );
-        if (v.type === "refresh") return run(sync);
+        if (v.type === "refresh") {
+          refreshTimer ??= setTimeout(() => {
+            refreshTimer = undefined;
+            if (!stop) run(sync);
+          }, 40);
+          return;
+        }
         if (v.type === "message") {
           if (v.pat) {
             nudge(v.pat);
@@ -689,10 +733,27 @@ function App() {
     run(sync);
     return () => {
       stop = true;
+      clearTimeout(refreshTimer);
       clearTimeout(retry);
       ws.current.close();
     };
   }, []);
+  effect(() => {
+    locate(-1);
+  }, [filter]);
+  effect(() => {
+    if (!rid || windowsClient) return;
+    const kind = emoji
+      ? "emoji"
+      : modal === "编辑消息"
+        ? "edit"
+        : modal === "发送附件"
+          ? "file"
+          : "";
+    if (!kind) return;
+    typing("…", 0, kind);
+    return () => typing("");
+  }, [rid, emoji, modal]);
   const r = s?.rooms.find((x) => x.room === rid);
   const wall = useWall(rid, windowsClient ? null : r?.wallpaper);
   effect(() => {
@@ -818,9 +879,10 @@ function App() {
   }, [rid]);
   effect(() => {
     function keys(e) {
-      if (!s || e.isComposing) return;
+      if (!s || e.isComposing || slide) return;
       if (e.key === "Escape") {
         if (modal) open("");
+        else if (picked.length) pickIDs([]);
         else if (emoji) pick(false);
         else if (filter.show) search({});
         else if (r) go("");
@@ -1043,6 +1105,7 @@ function App() {
             open,
             more,
             onSave,
+            moodEditor: <MoodEditor me={me} act={act} />,
             badgeEditor: (
               <BadgePicker
                 key={JSON.stringify([me.ownedBadges, me.wornBadges])}
@@ -1177,7 +1240,7 @@ function App() {
       </>
     );
   }
-  function typing(value, cursor = value.length, activity) {
+  function typing(value, cursor = value.length, activity, end = cursor) {
     if (
       ws.current?.readyState === 1 &&
       r &&
@@ -1193,12 +1256,16 @@ function App() {
         JSON.stringify({
           room: rid,
           cursor,
+          end: r.title ? undefined : end,
           activity,
           text: r.title && value ? "…" : value,
         }),
       );
   }
   function go(id) {
+    pickIDs([]);
+    showSlide(null);
+    locate(-1);
     if (id === rid && id) {
       open("");
       return;
@@ -1338,13 +1405,14 @@ function App() {
   function sendData(data) {
     const item = {
       ...data,
-      id: crypto.randomUUID?.() || String(Date.now() + Math.random()),
+      id:
+        data.id || crypto.randomUUID?.() || String(Date.now() + Math.random()),
       failed: false,
     };
     queue((x) => [...x, item]);
     run(async () => {
       try {
-        const sent = await api("send", data);
+        const sent = await api("send", { ...data, clientId: item.id });
         queue((x) => x.filter((y) => y.id !== item.id));
         if (sent.scheduled) {
           typing("");
@@ -1382,6 +1450,37 @@ function App() {
     (!filter.date ||
       new Date(m.time).toDateString() ===
         new Date(filter.date + "T00:00:00").toDateString());
+  const shown = filter.show ? rows.filter(matches) : rows;
+  function seek(step) {
+    const i =
+      hit < 0
+        ? step > 0
+          ? 0
+          : shown.length - 1
+        : (hit + step + shown.length) % shown.length;
+    locate(i);
+    document.getElementById(shown[i]?._id)?.scrollIntoView({ block: "center" });
+  }
+  function toggleID(m) {
+    if (m.box || m.recalled || m.burn) return;
+    pickIDs((ids) =>
+      ids.includes(m._id)
+        ? ids.filter((x) => x !== m._id)
+        : ids.length < 50
+          ? [...ids, m._id]
+          : ids,
+    );
+  }
+  const bulk = (cmd) =>
+    run(async () => {
+      const ids = rows.filter((m) => picked.includes(m._id)).map((m) => m._id);
+      if (cmd === "delete" && !confirm("仅从自己的记录中删除所选消息？"))
+        return;
+      await api("batch", { cmd, ids, room: rid });
+      pickIDs([]);
+      await sync();
+      toast("已完成");
+    });
   const toggle = (key, title, defaultOn = false) => (
     <label className="line">
       <input
@@ -1410,6 +1509,7 @@ function App() {
     );
   return (
     <div className={"layout " + (r ? "selected" : "")}>
+      {slide && <Viewer slide={slide} close={() => showSlide(null)} />}
       <nav>
         {!windowsClient && <Logo />}
         {btn(
@@ -1672,6 +1772,7 @@ function App() {
                 </b>
                 <small>
                   {r.title ? r.members.length + " 位成员" : peer(r).status}
+                  {!r.title && <Mood p={peer(r)} />}
                   {!r.title && r.shared && !secret && (
                     <span title="双方打字机已开启"> · ◉</span>
                   )}
@@ -1743,6 +1844,27 @@ function App() {
                 </button>
               </div>
             )}
+            {filter.show && (
+              <div className="result-nav">
+                {hit >= 0 ? hit + 1 + " / " : ""}
+                {shown.length} 条
+                <button disabled={!shown.length} onClick={() => seek(-1)}>
+                  上一条
+                </button>
+                <button disabled={!shown.length} onClick={() => seek(1)}>
+                  下一条
+                </button>
+              </div>
+            )}
+            {picked.length > 0 && (
+              <div className="bulk">
+                <button onClick={() => pickIDs([])}>取消</button>
+                {picked.length}/50
+                <button onClick={() => bulk("star")}>收藏</button>
+                <button onClick={() => open("转发")}>转发</button>
+                <button onClick={() => bulk("delete")}>删除</button>
+              </div>
+            )}
             <div
               className="stream"
               ref={stream}
@@ -1778,7 +1900,7 @@ function App() {
                     <button onClick={() => run(older)}>更早消息 ↑</button>
                   </center>
                 )}
-                {rows.filter(matches).map((m, i, list) => {
+                {shown.map((m, i, list) => {
                   const prev = list[i - 1];
                   const dayStart =
                     !prev ||
@@ -1812,11 +1934,14 @@ function App() {
                       )}
                       <div
                         className={
-                          notice
+                          notice && !picked.length
                             ? "notice-row"
                             : "message-row" +
-                              (m.from === me.uid ? " outgoing" : "")
+                              (m.from === me.uid ? " outgoing" : "") +
+                              (picked.length ? " picking" : "") +
+                              (picked.includes(m._id) ? " picked" : "")
                         }
+                        onClick={picked.length ? () => toggleID(m) : undefined}
                       >
                         {!notice && !joined && (
                           <button
@@ -1839,6 +1964,7 @@ function App() {
                           }
                           className={
                             "bubble " +
+                            (filter.show && i === hit ? "located " : "") +
                             (arrivals.includes(m._id) ? "arrival " : "") +
                             layout(m) +
                             (notice ? " pat-notice " : "") +
@@ -1902,7 +2028,11 @@ function App() {
                                 </button>
                               )}
                               {m.file && !m.widget && !m.box && (
-                                <Attachment file={m.file} room={rid} />
+                                <Attachment
+                                  file={m.file}
+                                  room={rid}
+                                  view={view(rows, rid)}
+                                />
                               )}
                               {!windowsClient && (m.burn || m.box) ? (
                                 <small>此类消息暂不可用</small>
@@ -1934,7 +2064,7 @@ function App() {
                                 (emojiOnly(m) ? (
                                   <span className="jumbo">{m.text}</span>
                                 ) : (
-                                  m.text
+                                  <Highlight text={m.text} q={filter.q} />
                                 ))
                               )}
                               {m.links?.map((link, index) => (
@@ -2167,7 +2297,12 @@ function App() {
                   maxLength={4000}
                   onSelect={(e) => {
                     if (text && !secret && e.target.value === text)
-                      typing(text, e.target.selectionStart);
+                      typing(
+                        text,
+                        e.target.selectionStart,
+                        undefined,
+                        e.target.selectionEnd,
+                      );
                   }}
                   onPaste={(e) => {
                     if (!e.clipboardData?.files.length) privacy(true);
@@ -2302,7 +2437,11 @@ function App() {
             )}
             {modal === "个人主页" && home && (
               <Home
-                p={home}
+                p={
+                  home.uid === me.uid
+                    ? me
+                    : people.find((x) => x.uid === home.uid) || home
+                }
                 pictures={(room) => run(() => pictures(room))}
                 me={me}
                 avatar={avatar}
@@ -2346,6 +2485,16 @@ function App() {
                   )}
                   {!focus.burn && !focus.recalled && (
                     <>
+                      {!focus.box && !windowsClient && (
+                        <button
+                          onClick={() => {
+                            toggleID(focus);
+                            open("");
+                          }}
+                        >
+                          多选
+                        </button>
+                      )}
                       {focus.from === me.uid &&
                         !focus.box &&
                         !focus.widget &&
@@ -2427,6 +2576,19 @@ function App() {
                 <button
                   key={x.room}
                   onClick={() => {
+                    if (picked.length) {
+                      rows
+                        .filter((m) => picked.includes(m._id))
+                        .forEach((m) =>
+                          sendData({
+                            room: x.room,
+                            source: rid,
+                            forward: m._id,
+                          }),
+                        );
+                      go(x.room);
+                      return;
+                    }
                     sendData({
                       room: x.room,
                       source: focus.room,
@@ -2445,7 +2607,12 @@ function App() {
               <>
                 <div className="album">
                   {gallery.map((x) => (
-                    <Attachment key={x._id} room={tools.room} file={x.file} />
+                    <Attachment
+                      key={x._id}
+                      room={tools.room}
+                      file={x.file}
+                      view={view(gallery, tools.room)}
+                    />
                   ))}
                 </div>
                 {!gallery.length && "暂无图片"}
@@ -2521,7 +2688,10 @@ function App() {
                       onChange={(e) =>
                         run(async () => {
                           typing("");
-                          const file = await upload(e.target.files[0]);
+                          typing("…", 0, "upload");
+                          const file = await upload(e.target.files[0]).finally(
+                            () => typing(""),
+                          );
                           options({ ...opts, file: file.key, spoiler: false });
                           open("");
                           toast(file.name);
@@ -3188,31 +3358,6 @@ createRoot(document.querySelector("#root")).render(
 
 if ("serviceWorker" in navigator)
   navigator.serviceWorker.register("/sw.js").catch(() => {});
-
-function LiveText({ v }) {
-  const prev = useRef(v.text),
-    [removed, fade] = state("");
-  effect(() => {
-    if (prev.current.length > v.text.length) {
-      let pos = v.cursor ?? v.text.length;
-      fade(prev.current.slice(pos, pos + prev.current.length - v.text.length));
-    } else fade("");
-    prev.current = v.text;
-  }, [v.text]);
-  if (v.activity) return v.activity === "voice" ? "正在录音…" : "正在选图…";
-  const p = v.cursor ?? v.text.length;
-  return (
-    <>
-      {v.text.slice(0, p)} <span className="cursor">▏</span>
-      {removed && (
-        <span key={v.text} className="removed" onAnimationEnd={() => fade("")}>
-          {removed}
-        </span>
-      )}
-      {v.text.slice(p)}
-    </>
-  );
-}
 
 function stamp(t, time) {
   const date = new Date(t),

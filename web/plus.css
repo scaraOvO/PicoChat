@@ -1,0 +1,107 @@
+.mood-editor {
+  background: var(--pale);
+  padding: 14px;
+  margin: 14px 0;
+  border-radius: 16px;
+  overflow-wrap: anywhere;
+}
+.mood-editor > div,
+.bulk,
+.result-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.mood-editor > div button,
+.bulk button,
+.result-nav button {
+  padding: 7px;
+  font-size: 13px;
+  color: var(--a);
+}
+.mood-editor > input:not([type="checkbox"]),
+.mood-editor textarea {
+  background: var(--panel, white);
+  margin-top: 8px;
+}
+.bulk,
+.result-nav {
+  padding: 4px 12px;
+  justify-content: center;
+  background: var(--pale);
+}
+.bulk button:last-child {
+  color: #db5050;
+}
+.message-row.picking {
+  border-radius: 16px;
+  cursor: pointer;
+}
+.message-row.picking > * {
+  pointer-events: none;
+}
+.message-row.picked {
+  background: var(--light);
+  outline: 1px solid var(--a);
+}
+.message-row.picked:before {
+  position: absolute;
+  content: "✓";
+  left: 6px;
+  top: 4px;
+  color: var(--on);
+  background: var(--a);
+  border-radius: 50%;
+  width: 22px;
+  text-align: center;
+  z-index: 1;
+}
+.stream .bubble.located {
+  outline: 2px solid var(--a);
+}
+.attachment img {
+  cursor: zoom-in;
+}
+.live-text {
+  position: relative;
+}
+.live-text mark,
+mark {
+  background: #ffd663;
+  color: #302300;
+  border-radius: 3px;
+}
+.vanish {
+  position: absolute;
+  pointer-events: none;
+  animation: erase 0.21s forwards;
+}
+@keyframes erase {
+  to {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live-text .fresh {
+    display: inline-block;
+    animation: ink 0.16s ease-out;
+  }
+  @keyframes ink {
+    from {
+      opacity: 0.55;
+      transform: translateY(2px);
+    }
+  }
+  .preview .together {
+    display: inline-block;
+    animation: beat 1.4s infinite;
+  }
+  @keyframes beat {
+    50% {
+      transform: scale(1.09);
+      color: #ed5688;
+    }
+  }
+}
