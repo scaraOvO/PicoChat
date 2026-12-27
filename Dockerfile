@@ -5,6 +5,7 @@ RUN npm ci
 COPY Assets.xcassets/Badges Assets.xcassets/Badges
 COPY web web
 COPY public public
+ARG PICO_COMMIT
 RUN npm run build && npm prune --omit=dev
 FROM node:24-alpine
 WORKDIR /app

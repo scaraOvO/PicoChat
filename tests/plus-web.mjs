@@ -81,6 +81,44 @@ try {
   await a.locator(".attachment img").first().click();
   await a.locator(".yarl__slide_current img").waitFor();
   await a.keyboard.press("Escape");
+  await a.getByTitle("个人设置").click();
+  await a
+    .locator(".pref-build")
+    .filter({ hasText: /v0\.11 · Git ([a-f0-9]{8}|local)/ })
+    .waitFor();
+  await a.keyboard.press("Escape");
+  await a.evaluate(async () => {
+    const api = async (op, data = {}) =>
+      fetch("/api/" + op, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + localStorage["pico.token"],
+        },
+        body: JSON.stringify(data),
+      }).then((r) => r.json());
+    const { rooms } = await api("state");
+    for (const widget of [
+      { kind: "todo", items: ["test"] },
+      { kind: "timer", title: "test", end: Date.now() + 60000 },
+    ])
+      await api("send", { room: rooms[0].room, widget });
+  });
+  for (const page of [a, b]) {
+    for (const kind of ["todo", "timer"]) {
+      const card = page.locator(".bubble.bare [data-widget=" + kind + "]");
+      await card.waitFor();
+      await card.evaluate((el) => {
+        const css = getComputedStyle(el.closest(".bubble"));
+        if (
+          css.backgroundColor !== "rgba(0, 0, 0, 0)" ||
+          css.boxShadow !== "none" ||
+          css.padding !== "0px"
+        )
+          throw Error("Unexpected widget bubble");
+      });
+    }
+  }
   console.log("Selection, search, batch, mood, space and viewer OK");
 } finally {
   await browser.close();

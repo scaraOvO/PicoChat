@@ -624,3 +624,56 @@ body:not(.win) aside .search input {
     animation: floatin 0.16s ease-out;
   }
 }
+
+/* Each widget owns its surface. Keep message controls outside its bounds. */
+body:not(.win) .stream .message-row .bubble.bare:has(.mini, .place) {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body:not(.win) .stream .mini[data-widget] {
+  max-width: 100%;
+  box-sizing: border-box;
+  background: var(--panel, white);
+  color: var(--ink, inherit);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 16px;
+  gap: 11px;
+}
+.stream .mini[data-widget] strong {
+  color: var(--a);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.stream .mini[data-widget] label {
+  cursor: pointer;
+  min-height: 28px;
+  gap: 9px;
+}
+.stream .mini[data-widget] input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--a);
+}
+.stream .mini[data-widget="timer"] {
+  font-variant-numeric: tabular-nums;
+  font-size: 19px;
+}
+.stream .mini[data-widget="timer"] b {
+  font-size: 16px;
+}
+.pref-build {
+  grid-column: 1/-1;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}

@@ -450,6 +450,7 @@ export function Card({ m, label, run, visit }) {
   if (["location", "weather"].includes(w.kind)) return <PlaceCard w={w} />;
   return (
     <section
+      data-widget={w.kind}
       className="mini"
       onPointerDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}

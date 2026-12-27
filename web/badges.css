@@ -2,13 +2,13 @@
   display: inline-flex;
   vertical-align: middle;
   align-items: center;
-  gap: 2px;
-  margin-inline-start: 5px;
+  gap: 4px;
+  margin-inline-start: 8px;
   white-space: nowrap;
 }
 .insignia img {
-  width: 1.26em;
-  height: 1.26em;
+  width: 1.12em;
+  height: 1.12em;
   min-width: 17px;
   min-height: 17px;
   object-fit: contain;

@@ -3384,7 +3384,7 @@ function layout(m) {
     (/^(image|video)\//.test(m.file?.mime) ||
       m.links?.length ||
       emojiOnly(m) ||
-      ["location", "weather"].includes(m.widget?.kind))
+      !!m.widget)
     ? "bare "
     : "";
 }

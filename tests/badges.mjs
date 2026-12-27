@@ -35,8 +35,9 @@ const grant = (badges, uid = user.uid) =>
   root.call("admin", { cmd: "badges", uid, badges });
 const wear = (badges) => user.call("wearBadges", { badges });
 const profile = () => root.call("find", { q: String(user.uid) });
-assert.deepEqual((await root.call("state")).me.wornBadges, ["owner"]);
-await grant(["owner", "picodev"], root.uid);
+assert.deepEqual((await root.call("state")).me.wornBadges, []);
+await assert.rejects(grant(["owner"], root.uid));
+await grant(["picodev"], root.uid);
 await assert.rejects(root.call("admin", { cmd: "ban", uid: root.uid }));
 await assert.rejects(
   user.call("admin", { cmd: "badges", uid: root.uid, badges: ["picodev"] }),
@@ -44,10 +45,12 @@ await assert.rejects(
 await assert.rejects(wear(["picodev"]));
 await assert.rejects(grant(["<svg>"]));
 await assert.rejects(grant(["picodev", "picodev"]));
+await assert.rejects(grant(["PicoDev"]));
 await grant(["picodev", "tester"]);
 assert.deepEqual((await profile()).wornBadges, []);
 assert.equal((await profile()).ownedBadges, undefined);
 await wear(["tester", "picodev"]);
+assert.equal((await profile()).badge, "Tester");
 assert.deepEqual((await profile()).wornBadges, ["tester", "picodev"]);
 await grant(["tester"]);
 assert.deepEqual((await profile()).wornBadges, ["tester"]);

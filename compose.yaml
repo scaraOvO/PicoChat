@@ -15,7 +15,10 @@ services:
     volumes: [objects:/data]
     networks: [private]
   app:
-    build: .
+    build:
+      context: .
+      args:
+        PICO_COMMIT: ${PICO_COMMIT:-}
     restart: unless-stopped
     depends_on: [mongo, storage]
     environment:

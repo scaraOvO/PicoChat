@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 umask 077
+export PICO_COMMIT="${PICO_COMMIT:-$(git rev-parse HEAD 2>/dev/null || true)}"
 if [ ! -e .env ]; then
   secret=$(openssl rand -hex 32)
   admin=$(openssl rand -hex 20)

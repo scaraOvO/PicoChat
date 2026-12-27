@@ -3,6 +3,16 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose' version '2.2.10'
 }
 
+def archive = file('../../web/revision.txt')
+def revision = System.getenv('PICO_COMMIT') ?: (archive.exists() ? archive.text.trim() : '')
+if (!(revision ==~ /[a-f0-9]{7,40}/)) {
+    revision = providers.exec {
+        commandLine 'git', 'rev-parse', 'HEAD'
+        ignoreExitValue = true
+    }.standardOutput.asText.get().trim()
+}
+def shortHash = revision ==~ /[a-f0-9]{7,40}/ ? revision.take(8) : 'local'
+
 android {
     namespace = 'chat.picochat.client'
     compileSdk = 37
@@ -10,10 +20,11 @@ android {
         applicationId = 'chat.picochat.client'
         minSdk = 26
         targetSdk = 37
-        versionCode = 14
-        versionName = '0.10.1'
+        buildConfigField 'String', 'GIT_REV', '"'+shortHash+'"'
+        versionCode = 15
+        versionName = '0.11'
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -21,6 +32,7 @@ android {
 }
 
 dependencies {
+    implementation 'com.google.zxing:core:3.5.3'
     implementation 'org.osmdroid:osmdroid-android:6.1.20'
     implementation platform('androidx.compose:compose-bom:2025.10.01')
     implementation 'androidx.compose.material3:material3'

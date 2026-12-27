@@ -29,15 +29,21 @@ fun Json.strings(key: String): List<String> {
     return List(a.length()) { a.getString(it) }
 }
 
+private val badgeTitles = mapOf("picodev" to "PicoDev", "tester" to "Tester", "bot" to "Bot")
+
 @Composable
 fun Badges(p: Json) {
-    for (id in p.strings("wornBadges")) BadgeImage(id, 20)
+    val badges = p.strings("wornBadges").filter { it in badgeTitles }
+    if (badges.isNotEmpty())
+        Row(Modifier.padding(start = 7.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (id in badges) BadgeImage(id, 18)
+        }
 }
 
 @Composable
 private fun BadgeImage(id: String, size: Int) {
     val ctx = LocalContext.current
-    if (id in listOf("owner", "tester", "picodev", "bot"))
+    if (id in badgeTitles)
         AsyncImage(
             remember(id, ctx) {
                 ImageRequest.Builder(ctx)
@@ -45,7 +51,7 @@ private fun BadgeImage(id: String, size: Int) {
                     .decoderFactory(SvgDecoder.Factory())
                     .build()
             },
-            id,
+            badgeTitles[id],
             Modifier.size(size.dp),
         )
 }
@@ -74,7 +80,7 @@ fun Personal(s: Session) {
             Text(current.ifBlank { "设置" }, maxLines = 1, modifier = Modifier.widthIn(max = 170.dp))
         },
     )
-    if (me.strings("ownedBadges").isNotEmpty())
+    if (me.strings("ownedBadges").filter { it in badgeTitles }.isNotEmpty())
         ListItem(
             { Text("佩戴徽章") },
             Modifier.clickable { panel = "佩戴徽章" },
@@ -115,12 +121,16 @@ fun Personal(s: Session) {
                 Button({ applyMood(text) }, enabled = text.isNotBlank()) { Text("设置状态") }
             }
         } else {
-            var worn by remember { mutableStateOf(me.strings("wornBadges")) }
-            for (id in me.strings("ownedBadges")) Row(
+            var worn by remember {
+                mutableStateOf(me.strings("wornBadges").filter { it in badgeTitles })
+            }
+            for (id in me.strings("ownedBadges").filter { it in badgeTitles }) Row(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BadgeImage(id, 36)
-                Toggle(id, id in worn) { worn = if (it) worn + id else worn - id }
+                Toggle(badgeTitles[id] ?: id, id in worn) {
+                    worn = if (it) worn + id else worn - id
+                }
             }
             Button({ s.change("wearBadges", json("badges" to JSONArray(worn))) { panel = "" } }) {
                 Text("保存")

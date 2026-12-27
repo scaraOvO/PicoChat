@@ -1,11 +1,11 @@
 {
   "name": "picochat",
-  "version": "0.6.0",
+  "version": "0.11.0",
   "description": "",
   "main": "server.mjs",
   "scripts": {
     "test": "node test.mjs",
-    "build": "esbuild web/main.jsx --bundle --minify --loader:.png=dataurl --loader:.svg=dataurl --outfile=public/app.js",
+    "build": "node web/build.mjs",
     "windows": "electron-packager windows PicoChat --platform=win32 --arch=x64 --electron-version=45.7.0 --out=dist --overwrite"
   },
   "keywords": [],

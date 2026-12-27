@@ -64,11 +64,26 @@ D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourceco
 		};
 /* End PBXGroup section */
 
+/* Begin PBXShellScriptBuildPhase section */
+ F00000000000000000000111 /* Build revision */ = {
+ isa = PBXShellScriptBuildPhase;
+ alwaysOutOfDate = 1;
+ buildActionMask = 2147483647;
+ files = ();
+ inputPaths = ("$(SRCROOT)/web/revision.txt");
+ name = "Build revision";
+ outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/revision.txt");
+ runOnlyForDeploymentPostprocessing = 0;
+ shellPath = /bin/sh;
+ shellScript = "set -eu\nrev=$(cat \"$SRCROOT/web/revision.txt\" 2>/dev/null || true)\ncase \"$rev\" in\n  ''|*[!0-9a-f]*) rev=$(git -C \"$SRCROOT\" rev-parse HEAD 2>/dev/null || echo local);;\nesac\nmkdir -p \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\nprintf \"%.8s\" \"$rev\" > \"$SCRIPT_OUTPUT_FILE_0\"\n";
+ };
+/* End PBXShellScriptBuildPhase section */
 /* Begin PBXNativeTarget section */
 		A00000000000000000000005 /* PicoChat */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = A0000000000000000000000F /* Build configuration list for PBXNativeTarget "PicoChat" */;
 			buildPhases = (
+                F00000000000000000000111 /* Build revision */,
 				B00000000000000000000003 /* Resources */,
 				A0000000000000000000000D /* Sources */,
 				A0000000000000000000000E /* Frameworks */,
@@ -167,8 +182,8 @@ D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourceco
 				PRODUCT_BUNDLE_IDENTIFIER = chat.picochat.client;
 				MARKETING_VERSION = 0.6;
 				CURRENT_PROJECT_VERSION = 7;
-				"MARKETING_VERSION[sdk=iphone*]" = 0.10;
-				"CURRENT_PROJECT_VERSION[sdk=iphone*]" = 13;
+				"MARKETING_VERSION[sdk=iphone*]" = 0.11;
+				"CURRENT_PROJECT_VERSION[sdk=iphone*]" = 14;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
@@ -197,8 +212,8 @@ D00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourceco
 				PRODUCT_BUNDLE_IDENTIFIER = chat.picochat.client;
 				MARKETING_VERSION = 0.6;
 				CURRENT_PROJECT_VERSION = 7;
-				"MARKETING_VERSION[sdk=iphone*]" = 0.10;
-				"CURRENT_PROJECT_VERSION[sdk=iphone*]" = 13;
+				"MARKETING_VERSION[sdk=iphone*]" = 0.11;
+				"CURRENT_PROJECT_VERSION[sdk=iphone*]" = 14;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";

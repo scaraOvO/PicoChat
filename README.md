@@ -12,16 +12,21 @@ PicoChat 是一款支持 Web、Android、iOS、macOS 和 Windows 的即时通讯
 - 在聊天内搜索后，可跳到上一条或下一条结果。私聊开启打字机后，对方可以看到草稿中的选区和光标。
 - 个人设置支持 30 分钟、1 小时、4 小时或 24 小时的临时状态。好友专属空间（Android 在私聊会话设置中进入）支持双方各留一条 180 字以内的留言，可修改或清除自己的留言。
 
+## 版本与好友码
+
+在网页「个人设置」、iOS「我 → 设置」或 Android「我」查看版本与 Git 提交前八位。发布包从对应源码构建，Git 归档通过 `web/revision.txt` 传递提交号。自部署推荐运行 `./deploy.sh`，手动构建 Docker 镜像时可通过 `--build-arg PICO_COMMIT="$(git rev-parse HEAD)"` 指定版本。无法识别提交时显示 `local`。
+
+iOS 和 Android 的「我 → 我的名片」可以离线生成好友二维码。Android「添加好友 → 从相册识别好友码」只接受当前服务的好友链接，确认资料后再发送好友申请。
+
 ## SVG 徽章
 
 ![PicoDev](Assets.xcassets/Badges/badge-picodev.imageset/picodev.svg)
-![站长](Assets.xcassets/Badges/badge-owner.imageset/owner.svg)
-![tester](Assets.xcassets/Badges/badge-tester.imageset/tester.svg)
-![bot](Assets.xcassets/Badges/badge-bot.imageset/bot.svg)
+![Tester](Assets.xcassets/Badges/badge-tester.imageset/tester.svg)
+![Bot](Assets.xcassets/Badges/badge-bot.imageset/bot.svg)
 
 - 管理员打开「管理后台」，点用户名旁的「徽章」或奖章图标，勾选后保存。取消勾选会收回该徽章并立即摘下。徽章仅作展示，不授予账号权限。
 - 用户在网页「个人设置 → 我的徽章」或 iOS「我 → 我的徽章」选择佩戴一枚、多枚或全部摘下，保存后跨设备同步。新授予的徽章默认不展示，其他用户仅能看到已佩戴的徽章。
-- v0.9 支持内置的四种图形，保留旧版同名文字徽章。网页和 iOS 共用仓库中的 SVG 资源。旧版客户端只显示首枚徽章的名称，管理操作请使用新版网页或 iOS。
+- v0.11 可选择 PicoDev、Tester 和 Bot，大小写固定。授权接口使用区分大小写的编号 `picodev`、`tester`、`bot`。移除站长徽章不影响账号管理权限。
 
 ## 界面和操作
 

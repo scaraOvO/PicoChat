@@ -190,6 +190,9 @@ export function Preferences({
           </Row>
         </div>
       </div>
+      <small className="pref-build">
+        PicoChat v{__PICO_VERSION__} · Git {__PICO_COMMIT__}
+      </small>
       <div className="pref-bottom">
         <Row icon={Activity} href="/status">
           服务状态

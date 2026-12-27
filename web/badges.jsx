@@ -1,15 +1,13 @@
 import React, { useState } from "react";
 import { Check, Award } from "lucide-react";
 import picodev from "../Assets.xcassets/Badges/badge-picodev.imageset/picodev.svg";
-import owner from "../Assets.xcassets/Badges/badge-owner.imageset/owner.svg";
 import tester from "../Assets.xcassets/Badges/badge-tester.imageset/tester.svg";
 import bot from "../Assets.xcassets/Badges/badge-bot.imageset/bot.svg";
 import "./badges.css";
 const catalog = {
   picodev: ["PicoDev", picodev],
-  owner: ["站长", owner],
-  tester: ["tester", tester],
-  bot: ["bot", bot],
+  tester: ["Tester", tester],
+  bot: ["Bot", bot],
 };
 const known = (id) => Object.hasOwn(catalog, id);
 export function Badges({ person }) {
@@ -35,7 +33,7 @@ export function BadgePicker({ person, admin = false, save, close }) {
     ? Object.keys(catalog)
     : (person.ownedBadges || []).filter(known);
   const [selected, select] = useState(
-    admin ? person.ownedBadges || [] : person.wornBadges || [],
+    (admin ? person.ownedBadges || [] : person.wornBadges || []).filter(known),
   );
   const [busy, set] = useState(false);
   return (

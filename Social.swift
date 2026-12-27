@@ -39,9 +39,59 @@
     }
     @State private var stats: Stats?
     @State private var qr: UIImage?
+    private var myCard: some View {
+      ScrollView {
+        VStack(spacing: 20) {
+          VStack(spacing: 12) {
+            Avatar(p: s.me, size: 88)
+            HStack(spacing: 4) {
+              Text(s.me.nick).font(.title2.bold())
+              BadgeStrip(person: s.me, size: 21)
+            }
+            Text("@" + s.me.name + " · " + String(s.me.uid)).font(.subheadline).foregroundStyle(
+              .secondary
+            ).textSelection(.enabled)
+            if !s.me.bio.isEmpty { Text(s.me.bio).font(.callout).multilineTextAlignment(.center) }
+            MoodLine(person: s.me)
+            if let qr {
+              Image(uiImage: qr).resizable().interpolation(.none).scaledToFit()
+                .padding(24).background(
+                  .white, in: RoundedRectangle(cornerRadius: 24, style: .continuous)
+                )
+                .overlay(RoundedRectangle(cornerRadius: 24).stroke(.secondary.opacity(0.12)))
+                .frame(maxWidth: 246).padding(.top, 8).accessibilityLabel("我的好友二维码")
+            }
+          }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 28)
+            .background(
+              Color(uiColor: .secondarySystemGroupedBackground),
+              in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+          if let url = URL(string: s.base + "/?friend=" + String(s.me.uid)) {
+            ShareLink(item: url) {
+              Label("分享好友链接", systemImage: "square.and.arrow.up").frame(minHeight: 32)
+            }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+          }
+        }.padding(20).frame(maxWidth: 440).frame(maxWidth: .infinity)
+      }.scrollBounceBehavior(.basedOnSize).background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("我的名片").navigationBarTitleDisplayMode(.inline)
+        .task(id: s.base + String(s.me.uid)) {
+          let filter = CIFilter(name: "CIQRCodeGenerator")
+          filter?.setValue(
+            Data((s.base + "/?friend=" + String(s.me.uid)).utf8), forKey: "inputMessage")
+          filter?.setValue("H", forKey: "inputCorrectionLevel")
+          if let output = filter?.outputImage?.transformed(
+            by: CGAffineTransform(scaleX: 16, y: 16)),
+            let image = CIContext().createCGImage(output, from: output.extent)
+          {
+            qr = UIImage(cgImage: image)
+          }
+        }
+    }
     @State private var sent = false
     var room: Room? { s.rooms.first { $0.owner == nil && $0.members.contains(p.uid) } }
     var body: some View {
+      if p.uid == s.me.uid { myCard } else { friendPage }
+    }
+    private var friendPage: some View {
       List {
         VStack(spacing: 10) {
           Avatar(p: p, size: 80)
@@ -53,20 +103,7 @@
           Text(p.bio)
           MoodLine(person: s.user(p.uid))
         }.frame(maxWidth: .infinity).padding().listRowBackground(Color.clear)
-        if p.uid == s.me.uid {
-          if let qr {
-            Image(uiImage: qr).resizable().interpolation(.none).scaledToFit().frame(
-              width: 214, height: 214
-            ).padding(10).background(.white, in: RoundedRectangle(cornerRadius: 30)).overlay(
-              RoundedRectangle(cornerRadius: 30).stroke(.teal.opacity(0.3))
-            ).shadow(color: .teal.opacity(0.15), radius: 14, y: 5).padding(.vertical, 12)
-              .accessibilityLabel("我的好友二维码").frame(
-                maxWidth: .infinity)
-          }
-          if let url = URL(string: s.base + "/?friend=" + String(p.uid)) {
-            ShareLink(item: url) { Label("分享好友链接", systemImage: "qrcode") }
-          }
-        } else if let room {
+        if let room {
           PairSpace(room: room, peer: p)
           Section("互动统计") {
             LabeledContent(
@@ -99,14 +136,7 @@
         }
       }.navigationTitle("个人主页").task {
         do {
-          if p.uid == s.me.uid {
-            let obj = try await s.json("friendQR", ["base": s.base])
-            if let str = obj["qr"] as? String,
-              let data = Data(base64Encoded: String(str.split(separator: ",").last ?? ""))
-            {
-              qr = UIImage(data: data)
-            }
-          } else if let room {
+          if let room {
             stats = try JSONDecoder().decode(
               Stats.self, from: await s.call("stats", ["room": room.id]))
           }
@@ -130,6 +160,13 @@
     @State private var alive = true
     @State private var contactSearch = ""
     @State private var selectedContact: Person?
+    private var tasks: [String] {
+      value.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty }
+    }
+    private var validTasks: Bool {
+      (1...30).contains(tasks.count) && tasks.allSatisfy { $0.utf16.count <= 120 }
+    }
     func post(_ kind: String, _ params: [String: Any] = [:]) {
       send(["widget": params.merging(["kind": kind]) { _, v in v }])
     }
@@ -236,12 +273,33 @@
           } else {
             Button("录音 · 最长 2 分钟", systemImage: "mic.fill") { record() }
           }
-        case "实时共写", "共享待办":
-          TextField(title == "实时共写" ? "一起写点什么…" : "每行一项", text: $value, axis: .vertical).lineLimit(
-            4...12)
+        case "实时共写": TextField("一起写点什么…", text: $value, axis: .vertical).lineLimit(4...12)
+        case "共享待办":
+          Section {
+            TextField("每行一项", text: $value, axis: .vertical).lineLimit(4...10).textFieldStyle(
+              .plain)
+          } header: {
+            Label("待办事项", systemImage: "checklist")
+          } footer: {
+            HStack {
+              Text(tasks.contains { $0.utf16.count > 120 } ? "每项最多 120 字" : "")
+              Spacer()
+              Text("\(tasks.count) / 30").monospacedDigit()
+            }.foregroundStyle(validTasks || tasks.isEmpty ? Color.secondary : Color.red)
+          }
         default:
-          TextField("事件名称", text: $name)
-          DatePicker("目标时间", selection: $end, in: Date()...)
+          Section {
+            TextField("事件名称", text: $name).textFieldStyle(.plain)
+            DatePicker("目标时间", selection: $end, in: Date()...)
+          } footer: {
+            HStack {
+              ForEach([15, 30, 60, 1440], id: \.self) { min in
+                Button(min == 1440 ? "明天" : min == 60 ? "1 小时" : "\(min) 分钟") {
+                  end = Date().addingTimeInterval(Double(min * 60))
+                }.buttonStyle(.bordered)
+              }
+            }.padding(.top, 8)
+          }
         }
         if busy { ProgressView() }
       }.scrollContentBackground(.hidden).scrollDismissesKeyboard(.interactively)
@@ -252,16 +310,17 @@
                 if title == "实时共写" {
                   post("note", ["value": value])
                 } else {
-                  post("todo", ["items": value.split(separator: "\n").map(String.init)])
+                  post("todo", ["items": tasks])
                 }
               }.disabled(
-                title == "共享待办" && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                title == "共享待办" && !validTasks)
 
             } else if title == "倒计时" {
               Button("发送", systemImage: "paperplane.fill") {
                 post("timer", ["title": name, "end": Int(end.timeIntervalSince1970 * 1000)])
               }.disabled(
-                name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || end <= Date())
+                name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  || name.utf16.count > 80 || end <= Date())
 
             }
           }
@@ -313,29 +372,7 @@
             NavigationStack { SocialHome(p: p) }.presentationDetents([.medium, .large])
           }
         case "note": Text(w.value ?? "历史笔记")
-        case "todo":
-          Label("共享待办", systemImage: "checklist").bold()
-          ForEach(Array((w.items ?? []).enumerated()), id: \.offset) { i, item in
-            let done = w.done?.contains(i) == true
-            Button {
-              update(["index": i, "done": !done])
-            } label: {
-              Label(item, systemImage: done ? "checkmark.circle.fill" : "circle").strikethrough(
-                done)
-            }
-          }
-        case "timer":
-          Label(w.title ?? "", systemImage: "timer")
-          if let t = w.end {
-            let date = Date(timeIntervalSince1970: t / 1000)
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
-              if ctx.date >= date {
-                Text("已到时间")
-              } else {
-                Text(date, style: .timer).monospacedDigit()
-              }
-            }
-          }
+        case "todo", "timer": FocusCard(w: w, update: update)
         case "weather":
           WeatherPanel(title: w.title ?? "天气", value: w.value ?? "", forecast: w.forecast == true)
         case "location":
@@ -360,6 +397,70 @@
         default: Text(m.text)
         }
       }.frame(maxWidth: 240, alignment: .leading)
+    }
+  }
+  private struct FocusCard: View {
+    let w: ChatWidget
+    let update: ([String: Any]) -> Void
+    @Environment(\.picoTint) private var accent
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    var body: some View {
+      VStack(alignment: .leading, spacing: 12) {
+        if w.kind == "todo" {
+          let items = w.items ?? []
+          let count = w.done?.count ?? 0
+          HStack {
+            Label("共享待办", systemImage: "checklist").font(.subheadline.bold())
+            Spacer()
+            Text("\(count) / \(items.count)").font(.caption.monospacedDigit()).foregroundStyle(
+              .secondary)
+          }
+          ProgressView(value: Double(count), total: Double(max(items.count, 1))).tint(accent)
+            .animation(reduced ? nil : .easeOut(duration: 0.2), value: count)
+          VStack(spacing: 0) {
+            ForEach(items.indices, id: \.self) { index in
+              let done = w.done?.contains(index) == true
+              Button {
+                PicoFeedback.tap()
+                update(["index": index, "done": !done])
+              } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                  Image(systemName: done ? "checkmark.circle.fill" : "circle").foregroundStyle(
+                    done ? accent : Color.secondary
+                  ).contentTransition(.symbolEffect(.replace))
+                  Text(items[index]).strikethrough(done).foregroundStyle(
+                    done ? Color.secondary : Color.primary
+                  ).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(
+                  Rectangle())
+              }.buttonStyle(.plain).accessibilityValue(done ? "已完成" : "未完成")
+            }
+          }
+        } else if let end = w.end {
+          let date = Date(timeIntervalSince1970: end / 1000)
+          Label("倒计时", systemImage: "timer").font(.subheadline.bold()).foregroundStyle(.secondary)
+          Text(w.title ?? "").font(.headline).fixedSize(horizontal: false, vertical: true)
+          TimelineView(.periodic(from: .now, by: 1)) { context in
+            let seconds = max(0, Int(ceil(date.timeIntervalSince(context.date))))
+            let days = seconds / 86400
+            let clock = String(
+              format: "%02d:%02d:%02d", seconds / 3600 % 24, seconds / 60 % 60, seconds % 60)
+            Text(seconds == 0 ? "已到时间" : (days > 0 ? "\(days) 天 " : "") + clock)
+              .font(.system(.title2, design: .rounded, weight: .bold).monospacedDigit()).lineLimit(
+                1
+              ).minimumScaleFactor(0.62)
+              .contentTransition(.numericText(countsDown: true)).animation(
+                reduced ? nil : .easeOut(duration: 0.2), value: seconds)
+          }
+          Text(date, format: .dateTime.year().month().day().hour().minute()).font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+        .background(
+          Color(uiColor: .secondarySystemGroupedBackground).opacity(0.96),
+          in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 22).stroke(.secondary.opacity(0.16)))
     }
   }
   struct SharedNote: View {

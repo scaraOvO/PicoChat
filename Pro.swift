@@ -526,7 +526,7 @@ struct ChatBubble: View {
     let mime = m.file?.mime ?? ""
     return mime.hasPrefix("image/") || mime.hasPrefix("video/") || m.links?.isEmpty == false
       || emojiOnly || m.widget?.kind == "contact" || m.widget?.kind == "weather"
-      || m.widget?.kind == "location"
+      || m.widget?.kind == "location" || m.widget?.kind == "todo" || m.widget?.kind == "timer"
   }
   var receipt: String {
     let others = r.members.filter { $0 != s.me.uid }

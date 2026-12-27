@@ -79,9 +79,8 @@ async function presence(uid) {
 }
 const badgeNames = new Map([
   ["picodev", "PicoDev"],
-  ["owner", "站长"],
-  ["tester", "tester"],
-  ["bot", "bot"],
+  ["tester", "Tester"],
+  ["bot", "Bot"],
 ]);
 function checkedBadges(list) {
   check(
@@ -97,8 +96,12 @@ function checkedBadges(list) {
 // Legacy profiles have just one public label. Explicit empty arrays override it.
 function owned(u) {
   return (
-    u.ownedBadges ??
-    [...badgeNames.keys()].filter((id) => badgeNames.get(id) === u.badge)
+    u.ownedBadges?.filter((id) => badgeNames.has(id)) ??
+    [...badgeNames.keys()].filter(
+      (id) =>
+        badgeNames.get(id) === u.badge ||
+        (["tester", "bot"].includes(id) && id === u.badge),
+    )
   );
 }
 function wearing(u) {
@@ -254,8 +257,8 @@ app.post(
         admin,
         salt,
         password: await hash(p, salt),
-        ownedBadges: admin ? ["owner"] : [],
-        wornBadges: admin ? ["owner"] : [],
+        ownedBadges: [],
+        wornBadges: [],
         bio: "",
         avatar: "",
         notes: {},

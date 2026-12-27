@@ -58,6 +58,14 @@ fun Contacts(s: Session, title: String, close: () -> Unit) {
     val members = remember { mutableStateListOf<Int>() }
     Panel(title, close) {
         if (title == "添加好友") {
+            ReadCode(s) { id ->
+                name = id
+                found = null
+                s.task {
+                    val p = s.api("find", json("q" to id))
+                    if (name == id) found = p
+                }
+            }
             Input("用户名或 UID", name) {
                 name = it
                 found = null
@@ -145,6 +153,7 @@ fun Account(s: Session) {
             Icon(Icons.Rounded.Edit, "个人资料", tint = accent)
         }
         HorizontalDivider(color = rule)
+        MyCode(s)
         Personal(s)
         HorizontalDivider(color = rule)
         Header("外观")
@@ -176,6 +185,16 @@ fun Account(s: Session) {
         )
         HistoryFiles(s)
         ServiceStatus()
+        ListItem(
+            { Text("当前版本") },
+            trailingContent = {
+                Text(
+                    "v" + BuildConfig.VERSION_NAME + "  ·  Git " + BuildConfig.GIT_REV,
+                    color = mutedInk,
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+            },
+        )
         Header("账号与安全")
         for (name in listOf("登录设备", "修改密码", "退出登录")) ListItem(
             { Text(name) },

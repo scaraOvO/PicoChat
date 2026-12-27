@@ -691,6 +691,14 @@ struct ChatPreferences: View {
         Text("开启后，你和对方可以在私聊中实时看到彼此的草稿。该设置会同步到其他设备。")
       }
       ProAccount()
+      #if os(iOS)
+        Section("关于 PicoChat") {
+          LabeledContent("当前版本", value: "v" + BuildLabel.version)
+          LabeledContent("Git Commit") {
+            Text(BuildLabel.revision).monospaced().textSelection(.enabled)
+          }
+        }
+      #endif
       Section {
         if let url = URL(string: s.base + "/status") {
           Link(destination: url) { Label("服务状态", systemImage: "waveform.path.ecg") }
@@ -732,8 +740,23 @@ struct Feedback: View {
     #endif
   }
 }
+#if os(iOS)
+  enum BuildLabel {
+    static let version =
+      Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "local"
+    static let revision =
+      Bundle.main.url(forResource: "revision", withExtension: "txt").flatMap {
+        try? String(contentsOf: $0, encoding: .utf8)
+      } ?? "local"
+    static var text: String { "v" + version + " · Git " + revision }
+  }
+#endif
 struct Login: View {
   @Environment(Session.self) var s
+  #if os(iOS)
+    @Environment(\.picoTint) private var accent
+    @Environment(\.colorScheme) private var loginScheme
+  #endif
   @State private var register = false
   @State private var name = ""
   @State private var password = ""
@@ -744,64 +767,167 @@ struct Login: View {
   @State private var busy = false
   var body: some View {
     @Bindable var model = s
-    ZStack {
-      LinearGradient(
-        colors: [.mint.opacity(0.18), .clear], startPoint: .topLeading, endPoint: .bottomTrailing
-      ).ignoresSafeArea()
+    #if os(iOS)
       GeometryReader { bounds in
         ScrollView {
-          VStack(spacing: 16) {
-            VStack(spacing: 10) {
-              #if os(macOS)
-                Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(
-                  width: 80, height: 80)
-              #else
-                Image(systemName: "message.fill").font(.largeTitle).foregroundStyle(.teal)
-              #endif
-              Text("PicoChat").font(.largeTitle.bold())
-            }.padding(.bottom, 6)
-            Picker("", selection: $register) {
-              Text("登录").tag(false)
-              Text("注册").tag(true)
-            }.pickerStyle(.segmented).labelsHidden()
-            TextField("用户名", text: $name)
-            if register {
-              TextField("昵称", text: $nick)
-              TextField("邮箱", text: $email)
-            }
-            SecureField("密码", text: $password).onSubmit(submit)
-            if config {
-              TextField("服务器", text: $model.base)
-              if register { SecureField("管理员注册码（选填）", text: $code) }
-            }
-            HStack {
-              Icon("gearshape", "服务器") { config.toggle() }.foregroundStyle(.secondary)
-              Spacer()
-              Button(action: submit) {
-                HStack {
-                  if busy {
-                    ProgressView().controlSize(.small)
-                  } else {
-                    Text(register ? "注册" : "登录")
-                    Image(systemName: "arrow.right")
-                  }
-                }.frame(width: 92, height: 24)
+          VStack(alignment: .leading, spacing: 24) {
+            HStack(spacing: 14) {
+              Image("PicoMark").resizable().frame(width: 60, height: 60).clipShape(
+                RoundedRectangle(cornerRadius: 17))
+              Text("PicoChat").font(.system(.largeTitle, design: .rounded, weight: .bold))
+                .minimumScaleFactor(0.75)
+              Spacer(minLength: 0)
+              Button {
+                config.toggle()
+              } label: {
+                Image(systemName: "gearshape").frame(width: 44, height: 44)
               }
-              .buttonStyle(.borderedProminent).accessibilityLabel(register ? "注册" : "登录").disabled(
-                busy)
+              .foregroundStyle(config ? accent : Color.secondary).accessibilityLabel(
+                "服务器")
+            }.padding(.bottom, 12)
+            HStack(spacing: 28) {
+              ForEach([false, true], id: \.self) { mode in
+                Button {
+                  register = mode
+                } label: {
+                  VStack(spacing: 8) {
+                    Text(mode ? "注册" : "登录").font(.headline).foregroundStyle(
+                      register == mode ? Color.primary : Color.secondary)
+                    Capsule().fill(accent).frame(
+                      width: register == mode ? 26 : 0, height: 3)
+                  }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(register == mode ? .isSelected : [])
+              }
             }
-            if let url = URL(string: s.base + "/status") {
-              Link(destination: url) { Label("服务状态", systemImage: "waveform.path.ecg") }
+            VStack(spacing: 0) {
+              field("person") { TextField("用户名", text: $name).textContentType(.username) }
+              if register {
+                Divider().padding(.leading, 42)
+                field("person.text.rectangle") {
+                  TextField("昵称", text: $nick).textContentType(.nickname)
+                }
+                Divider().padding(.leading, 42)
+                field("envelope") {
+                  TextField("邮箱", text: $email).keyboardType(.emailAddress).textContentType(
+                    .emailAddress)
+                }
+              }
+              Divider().padding(.leading, 42)
+              field("lock") {
+                SecureField("密码", text: $password).textContentType(
+                  register ? .newPassword : .password
+                ).submitLabel(.go).onSubmit(submit)
+              }
+            }.padding(.horizontal, 16).background(
+              Color(uiColor: .secondarySystemGroupedBackground),
+              in: RoundedRectangle(cornerRadius: 22))
+            if config {
+              VStack(spacing: 0) {
+                field("server.rack") { TextField("服务器", text: $model.base).keyboardType(.URL) }
+                if register {
+                  Divider()
+                  field("key") { SecureField("管理员注册码（选填）", text: $code) }
+                }
+              }.padding(.horizontal, 16).background(
+                .regularMaterial, in: RoundedRectangle(cornerRadius: 20))
             }
-          }.controlSize(.large).padding(28).frame(maxWidth: 390)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28)).padding(
-              .horizontal
-            )
-            .padding(.vertical, 22).frame(maxWidth: .infinity, minHeight: bounds.size.height)
-        }.scrollBounceBehavior(.basedOnSize)
+            Button(action: submit) {
+              HStack {
+                Text(register ? "注册" : "登录").font(.headline)
+                Spacer()
+                if busy {
+                  ProgressView().tint(loginScheme == .dark ? .black : .white)
+                } else {
+                  Image(systemName: "arrow.right")
+                }
+              }.padding(.horizontal, 20).frame(minHeight: 54).background(
+                accent, in: RoundedRectangle(cornerRadius: 18)
+              ).foregroundStyle(loginScheme == .dark ? Color.black : Color.white)
+            }.buttonStyle(.plain).disabled(busy)
+            HStack {
+              if let url = URL(string: s.base + "/status") {
+                Link(destination: url) { Label("服务状态", systemImage: "waveform.path.ecg") }
+              }
+              Spacer()
+              Text(BuildLabel.text).monospacedDigit()
+            }.font(.caption).foregroundStyle(.secondary)
+          }.textFieldStyle(.plain).autocorrectionDisabled().textInputAutocapitalization(.never)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: register)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: config)
+            .padding(26).frame(maxWidth: 440).frame(
+              maxWidth: .infinity, minHeight: bounds.size.height)
+        }.scrollDismissesKeyboard(.interactively).scrollBounceBehavior(.basedOnSize)
+      }.background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+    #else
+      ZStack {
+        LinearGradient(
+          colors: [.mint.opacity(0.18), .clear], startPoint: .topLeading, endPoint: .bottomTrailing
+        ).ignoresSafeArea()
+        GeometryReader { bounds in
+          ScrollView {
+            VStack(spacing: 16) {
+              VStack(spacing: 10) {
+                #if os(macOS)
+                  Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(
+                    width: 80, height: 80)
+                #else
+                  Image(systemName: "message.fill").font(.largeTitle).foregroundStyle(.teal)
+                #endif
+                Text("PicoChat").font(.largeTitle.bold())
+              }.padding(.bottom, 6)
+              Picker("", selection: $register) {
+                Text("登录").tag(false)
+                Text("注册").tag(true)
+              }.pickerStyle(.segmented).labelsHidden()
+              TextField("用户名", text: $name)
+              if register {
+                TextField("昵称", text: $nick)
+                TextField("邮箱", text: $email)
+              }
+              SecureField("密码", text: $password).onSubmit(submit)
+              if config {
+                TextField("服务器", text: $model.base)
+                if register { SecureField("管理员注册码（选填）", text: $code) }
+              }
+              HStack {
+                Icon("gearshape", "服务器") { config.toggle() }.foregroundStyle(.secondary)
+                Spacer()
+                Button(action: submit) {
+                  HStack {
+                    if busy {
+                      ProgressView().controlSize(.small)
+                    } else {
+                      Text(register ? "注册" : "登录")
+                      Image(systemName: "arrow.right")
+                    }
+                  }.frame(width: 92, height: 24)
+                }
+                .buttonStyle(.borderedProminent).accessibilityLabel(register ? "注册" : "登录")
+                .disabled(
+                  busy)
+              }
+              if let url = URL(string: s.base + "/status") {
+                Link(destination: url) { Label("服务状态", systemImage: "waveform.path.ecg") }
+              }
+            }.controlSize(.large).padding(28).frame(maxWidth: 390)
+              .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28)).padding(
+                .horizontal
+              )
+              .padding(.vertical, 22).frame(maxWidth: .infinity, minHeight: bounds.size.height)
+          }.scrollBounceBehavior(.basedOnSize)
+        }
       }
-    }
+    #endif
   }
+  #if os(iOS)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func field<F: View>(_ symbol: String, @ViewBuilder input: () -> F) -> some View {
+      HStack(spacing: 14) {
+        Image(systemName: symbol).frame(width: 24).foregroundStyle(.secondary)
+        input()
+      }.frame(minHeight: 58)
+    }
+  #endif
   func submit() {
     guard !busy else { return }
     busy = true
@@ -888,6 +1014,11 @@ struct Profile: View {
   @State var bio = ""
   @State var invisible = false
   @State var pic: PhotosPickerItem?
+  #if os(iOS)
+    @State private var preview: Data?
+    @State private var updating = false
+    @State private var target = ""
+  #endif
   @State var backup = Backup()
   @State var saving = false
   @State var loading = false
@@ -902,34 +1033,81 @@ struct Profile: View {
           }
         }
       #endif
-      Section("个人资料") {
-        #if os(iOS)
-          NavigationLink("个人主页 · 好友码") { SocialHome(p: s.me) }
-        #endif
-        PersonRow(p: s.me)
-        NavigationLink {
-          MyBadges()
-        } label: {
-          Label("我的徽章", systemImage: "rosette")
-        }
-        Text(s.me.email ?? "").foregroundStyle(.secondary)
-        PhotosPicker(selection: $pic, matching: .images) {
-          Label(pic == nil ? "头像" : "已选择", systemImage: "photo")
-        }
-        TextField("昵称", text: $nick)
-        TextField("签名", text: $bio)
-        Toggle("隐身", isOn: $invisible)
-        Button("保存") {
-          s.run {
-            var body: [String: Any] = ["nick": nick, "bio": bio, "invisible": invisible]
-            if let pic {
-              body["avatar"] = try await pic.avatarJPEG().base64EncodedString()
+      #if os(iOS)
+        Section {
+          let profilePerson = s.me
+          VStack(spacing: 9) {
+            PhotosPicker(selection: $pic, matching: .images) {
+              ZStack(alignment: .bottomTrailing) {
+                if let preview, let image = UIImage(data: preview) {
+                  Image(uiImage: image).resizable().scaledToFill().frame(width: 92, height: 92)
+                    .clipShape(Circle())
+                } else {
+                  Avatar(p: profilePerson, size: 92)
+                }
+                Image(systemName: "camera.fill").font(.caption.bold()).foregroundStyle(.white)
+                  .padding(9).background(Color(red: 0.03, green: 0.49, blue: 0.44), in: Circle())
+                  .overlay(
+                    Circle().stroke(Color(uiColor: .systemGroupedBackground), lineWidth: 3))
+              }
+            }.buttonStyle(.plain).accessibilityLabel("更换头像")
+            HStack(spacing: 4) {
+              Text(nick.isEmpty ? s.me.nick : nick).font(.title2.bold())
+              BadgeStrip(person: s.me, size: 20)
             }
-            try await s.modify("profile", body)
-            dismiss()
+            Text("@" + s.me.name + " · " + String(s.me.uid)).font(.subheadline).foregroundStyle(
+              .secondary)
+            if !bio.isEmpty { Text(bio).font(.callout).multilineTextAlignment(.center) }
+            HStack(spacing: 26) {
+              Button {
+                target = "我的名片"
+              } label: {
+                Label("我的名片", systemImage: "qrcode")
+              }
+              Button {
+                target = "我的徽章"
+              } label: {
+                Label("我的徽章", systemImage: "rosette")
+              }
+            }.font(.subheadline.weight(.medium)).buttonStyle(.borderless).padding(.top, 6)
+          }.frame(maxWidth: .infinity).padding(.vertical, 6)
+        }.listRowBackground(Color.clear).listRowSeparator(.hidden)
+        Section("编辑资料") {
+          LabeledContent("昵称") { TextField("昵称", text: $nick).multilineTextAlignment(.trailing) }
+          LabeledContent("签名") {
+            TextField("未设置", text: $bio, axis: .vertical).lineLimit(1...4).multilineTextAlignment(
+              .trailing)
+          }
+          if let email = s.me.email { LabeledContent("邮箱", value: email).textSelection(.enabled) }
+          Toggle("隐身", isOn: $invisible)
+        }.textFieldStyle(.plain)
+      #else
+        Section("个人资料") {
+          PersonRow(p: s.me)
+          NavigationLink {
+            MyBadges()
+          } label: {
+            Label("我的徽章", systemImage: "rosette")
+          }
+          Text(s.me.email ?? "").foregroundStyle(.secondary)
+          PhotosPicker(selection: $pic, matching: .images) {
+            Label(pic == nil ? "头像" : "已选择", systemImage: "photo")
+          }
+          TextField("昵称", text: $nick)
+          TextField("签名", text: $bio)
+          Toggle("隐身", isOn: $invisible)
+          Button("保存") {
+            s.run {
+              var body: [String: Any] = ["nick": nick, "bio": bio, "invisible": invisible]
+              if let pic {
+                body["avatar"] = try await pic.avatarJPEG().base64EncodedString()
+              }
+              try await s.modify("profile", body)
+              dismiss()
+            }
           }
         }
-      }
+      #endif
       Section("聊天记录") {
         Button {
           s.run {
@@ -952,7 +1130,44 @@ struct Profile: View {
           s.reset()
         }
       }
-    }.onAppear {
+    }
+    #if os(iOS)
+      .navigationBarTitleDisplayMode(.inline)
+      .scrollDismissesKeyboard(.interactively)
+      .navigationDestination(
+        isPresented: Binding(get: { !target.isEmpty }, set: { if !$0 { target = "" } })
+      ) {
+        if target == "我的名片" { SocialHome(p: s.me) } else { MyBadges() }
+      }
+      .task(id: pic) {
+        preview = nil
+        guard let pic else { return }
+        do {
+          let data = try await pic.avatarJPEG()
+          if !Task.isCancelled { preview = data }
+        } catch {
+          if !Task.isCancelled {
+            s.error = error.localizedDescription
+            self.pic = nil
+          }
+        }
+      }
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("保存") {
+            updating = true
+            s.run {
+              defer { updating = false }
+              var data: [String: Any] = ["nick": nick, "bio": bio, "invisible": invisible]
+              if let preview { data["avatar"] = preview.base64EncodedString() }
+              try await s.modify("profile", data)
+              dismiss()
+            }
+          }.disabled(updating || nick.isEmpty || (pic != nil && preview == nil))
+        }
+      }
+    #endif
+    .onChange(of: s.me.uid, initial: true) { _, _ in
       nick = s.me.nick
       bio = s.me.bio
       invisible = s.me.invisible ?? false
@@ -1311,13 +1526,12 @@ enum PicoFeedback {
 #endif
 
 private enum PicoBadge: String, CaseIterable {
-  case picodev, owner, tester, bot
+  case picodev, tester, bot
   var label: String {
     switch self {
     case .picodev: "PicoDev"
-    case .owner: "站长"
-    case .tester: "tester"
-    case .bot: "bot"
+    case .tester: "Tester"
+    case .bot: "Bot"
     }
   }
   func image(_ size: CGFloat) -> some View {
@@ -1333,10 +1547,10 @@ struct BadgeStrip: View {
     let ids =
       person.wornBadges ?? PicoBadge.allCases.filter { $0.label == person.badge }.map(\.rawValue)
     if !ids.isEmpty {
-      HStack(spacing: 2) {
+      HStack(spacing: 4) {
         ForEach(ids, id: \.self) { id in if let item = PicoBadge(rawValue: id) { item.image(size) }
         }
-      }.fixedSize()
+      }.fixedSize().padding(.leading, 3)
     }
   }
 }
