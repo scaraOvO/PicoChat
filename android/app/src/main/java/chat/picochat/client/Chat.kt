@@ -32,8 +32,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.*
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.toColorInt
 import androidx.core.widget.doOnTextChanged
@@ -227,15 +229,45 @@ fun Conversation(s: Session, r: Json) {
             snapshotFlow { list.isScrollInProgress to list.canScrollForward }
                 .collect { (moving, more) -> if (moving || !more) following = !more }
     }
+    // Keep the newest row visible as the keyboard or multiline editor changes height.
+    LaunchedEffect(list, expanded, search) {
+        if (!expanded && !search)
+            snapshotFlow { list.layoutInfo.viewportSize.height }
+                .collect { height ->
+                    if (
+                        height > 0 &&
+                            following &&
+                            !list.isScrollInProgress &&
+                            list.layoutInfo.totalItemsCount > 1
+                    )
+                        list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
+                }
+    }
     LaunchedEffect(rows.lastOrNull()?.str("_id"), expanded, search, s.writing.isNotEmpty()) {
         if (following && !expanded && !search && rows.isNotEmpty()) list.scrollToItem(rows.size)
     }
     Column(Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = {
+        Row(
+            Modifier.fillMaxWidth().background(paper).padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Action(Icons.AutoMirrored.Rounded.ArrowBack, "返回", ::back)
+            Row(
+                Modifier.weight(1f).clickable { settings = true },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Avatar(if (r.group) r else s.peer(r), s.title(r), 38)
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Line(s.title(r))
+                        Text(
+                            s.title(r),
+                            Modifier.weight(1f, false),
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         if (!r.group) Badges(s.peer(r))
                     }
                     Text(
@@ -244,21 +276,23 @@ fun Conversation(s: Session, r: Json) {
                             listOf(s.peer(r).str("status"), mood(s.peer(r)))
                                 .filter { it.isNotEmpty() }
                                 .joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = mutedInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-            },
-            navigationIcon = { Action(Icons.AutoMirrored.Rounded.ArrowBack, "返回", ::back) },
-            actions = {
-                if (!expanded) {
-                    Action(Icons.Rounded.Search, "搜索") {
-                        search = !search
-                        query = ""
-                    }
-                    Action(Icons.Rounded.MoreHoriz, "会话设置") { settings = true }
+            }
+            if (!expanded) {
+                Action(Icons.Rounded.Search, "搜索") {
+                    search = !search
+                    query = ""
                 }
-            },
-        )
+                Action(Icons.Rounded.MoreHoriz, "会话设置") { settings = true }
+            }
+        }
+        HorizontalDivider(color = rule)
         AnimatedVisibility(search && !expanded) {
             Row(
                 Modifier.padding(horizontal = 12.dp),
@@ -290,7 +324,7 @@ fun Conversation(s: Session, r: Json) {
                         }
                         .getOrDefault(androidx.compose.ui.graphics.Color.Transparent)
                 }
-            Box(Modifier.weight(1f).fillMaxWidth().background(tint)) {
+            Box(Modifier.weight(1f).fillMaxWidth().background(wash).background(tint)) {
                 Backdrop(s, r, r.str("wallpaper"), Modifier.matchParentSize())
                 LazyColumn(
                     Modifier.fillMaxSize().pointerInput(focus) {
@@ -405,13 +439,11 @@ fun Conversation(s: Session, r: Json) {
         } else
             Surface(
                 Modifier.then(if (expanded) Modifier.weight(1f) else Modifier)
-                    .padding(12.dp)
                     .fillMaxWidth()
                     .animateContentSize(),
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = paper,
             ) {
-                Column(Modifier.padding(10.dp)) {
+                Column(Modifier.padding(horizontal = 4.dp, vertical = 8.dp)) {
                     if (quote != null || file != null || due > 0)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -431,148 +463,182 @@ fun Conversation(s: Session, r: Json) {
                                 due = 0
                             }
                         }
-                    Row(Modifier.then(if (expanded) Modifier.weight(1f) else Modifier)) {
-                        val colors = MaterialTheme.colorScheme
-                        AndroidView(
-                            factory = { DraftField(it) },
-                            modifier =
-                                Modifier.weight(1f)
-                                    .padding(10.dp)
-                                    .then(
-                                        if (expanded) Modifier.fillMaxHeight()
-                                        else Modifier.heightIn(32.dp, 120.dp)
-                                    ),
-                            update = { v ->
-                                v.protect = { if (!r.group) protect() }
-                                v.changed = { text ->
-                                    draft = text
-                                    val pos = v.selectionStart.takeIf { it >= 0 } ?: text.length
-                                    caret = pos to (v.selectionEnd.takeIf { it >= 0 } ?: pos)
-                                }
-                                v.selection = { a, b -> caret = a to b }
-                                v.isEnabled = !muted && !s.sending
-                                v.setTextColor(colors.onSurface.toArgb())
-                                v.setHintTextColor(colors.onSurfaceVariant.toArgb())
-                                v.hint = if (muted) "已禁言" else if (privateDraft) "隐私输入" else "消息"
-                                if (v.text.toString() != draft) {
-                                    v.syncing = true
-                                    v.setText(draft)
-                                    v.setSelection(draft.length)
-                                    v.syncing = false
-                                }
-                            },
-                        )
-                        Action(
-                            if (expanded) Icons.Rounded.FullscreenExit
-                            else Icons.Rounded.Fullscreen,
-                            if (expanded) "收起" else "全屏输入",
-                        ) {
-                            expanded = !expanded
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box {
+                    Row(
+                        Modifier.then(if (expanded) Modifier.weight(1f) else Modifier),
+                        verticalAlignment =
+                            if (expanded) Alignment.Top else Alignment.CenterVertically,
+                    ) {
+                        if (!expanded)
                             IconButton(
                                 { menu = true },
                                 enabled = !muted && !s.sending && !uploading,
                             ) {
-                                Icon(Icons.Rounded.Add, "更多")
+                                Icon(Icons.Rounded.Add, "更多", tint = accent)
                             }
-                            DropdownMenu(menu, { menu = false }) {
-                                listOf(
-                                        "表情" to Icons.Rounded.EmojiEmotions,
-                                        "位置" to Icons.Rounded.LocationOn,
-                                        "天气" to Icons.Rounded.WbSunny,
-                                    )
-                                    .forEach { (label, icon) ->
-                                        DropdownMenuItem(
-                                            { Text(label) },
-                                            {
-                                                menu = false
-                                                tool = label
-                                            },
-                                            leadingIcon = { Icon(icon, null) },
-                                            enabled = due == 0L,
+                        Box(Modifier.weight(1f).clip(RoundedCornerShape(17.dp)).background(wash)) {
+                            val colors = MaterialTheme.colorScheme
+                            AndroidView(
+                                factory = { DraftField(it) },
+                                modifier =
+                                    Modifier.fillMaxWidth()
+                                        .padding(
+                                            start = 12.dp,
+                                            end = 42.dp,
+                                            top = 10.dp,
+                                            bottom = 10.dp,
                                         )
+                                        .then(
+                                            if (expanded) Modifier.fillMaxHeight()
+                                            else Modifier.heightIn(26.dp, 120.dp)
+                                        ),
+                                update = { v ->
+                                    v.protect = { if (!r.group) protect() }
+                                    v.changed = { text ->
+                                        draft = text
+                                        val pos = v.selectionStart.takeIf { it >= 0 } ?: text.length
+                                        caret = pos to (v.selectionEnd.takeIf { it >= 0 } ?: pos)
                                     }
+                                    v.selection = { a, b -> caret = a to b }
+                                    v.isEnabled = !muted && !s.sending
+                                    v.setTextColor(colors.onSurface.toArgb())
+                                    v.setHintTextColor(colors.onSurfaceVariant.toArgb())
+                                    v.hint =
+                                        if (muted) "已禁言" else if (privateDraft) "隐私输入" else "消息"
+                                    if (v.text.toString() != draft) {
+                                        v.syncing = true
+                                        v.setText(draft)
+                                        v.setSelection(draft.length)
+                                        v.syncing = false
+                                    }
+                                },
+                            )
 
-                                DropdownMenuItem(
-                                    { Text("图片、视频或文件") },
-                                    {
-                                        menu = false
-
-                                        picking = true
-                                        pick.launch(arrayOf("*/*"))
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    { Text("定时发送") },
-                                    {
-                                        menu = false
-                                        val cal = java.util.Calendar.getInstance()
-                                        android.app
-                                            .DatePickerDialog(
-                                                ctx,
-                                                { _, y, m, d ->
-                                                    android.app
-                                                        .TimePickerDialog(
-                                                            ctx,
-                                                            { _, h, min ->
-                                                                cal.set(y, m, d, h, min, 0)
-                                                                due = cal.timeInMillis
-                                                                protect()
-                                                            },
-                                                            cal.get(java.util.Calendar.HOUR_OF_DAY),
-                                                            cal.get(java.util.Calendar.MINUTE),
-                                                            true,
-                                                        )
-                                                        .show()
-                                                },
-                                                cal.get(java.util.Calendar.YEAR),
-                                                cal.get(java.util.Calendar.MONTH),
-                                                cal.get(java.util.Calendar.DAY_OF_MONTH),
-                                            )
-                                            .show()
-                                    },
-                                )
+                            Box(Modifier.align(Alignment.TopEnd).width(40.dp)) {
+                                Action(
+                                    if (expanded) Icons.Rounded.FullscreenExit
+                                    else Icons.Rounded.Fullscreen,
+                                    if (expanded) "收起" else "全屏输入",
+                                ) {
+                                    expanded = !expanded
+                                }
                             }
                         }
-                        Spacer(Modifier.weight(1f))
-                        if (!r.group) {
-                            Icon(
-                                if (privateDraft) Icons.Rounded.VisibilityOff
-                                else Icons.Rounded.Visibility,
-                                "本次隐私输入",
-                                Modifier.combinedClickable(
-                                        onClick = {
-                                            if (privateDraft && due == 0L) privateDraft = false
-                                            else protect()
-                                        },
-                                        onLongClick = ::protect,
-                                    )
-                                    .padding(12.dp),
-                                tint =
-                                    if (privateDraft) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        FilledIconButton(
-                            ::send,
-                            enabled =
-                                !s.sending &&
-                                    !muted &&
-                                    !uploading &&
-                                    (draft.isNotBlank() || file != null),
-                        ) {
-                            if (s.sending || uploading)
-                                CircularProgressIndicator(Modifier.size(20.dp))
-                            else Icon(Icons.Rounded.ArrowUpward, "发送")
+                        if (
+                            !expanded &&
+                                draft.isEmpty() &&
+                                file == null &&
+                                due == 0L &&
+                                !muted &&
+                                !uploading
+                        )
+                            Action(Icons.Rounded.EmojiEmotions, "表情") { tool = "表情" }
+                        if (!expanded) {
+                            if (!r.group) {
+                                Icon(
+                                    if (privateDraft) Icons.Rounded.VisibilityOff
+                                    else Icons.Rounded.Visibility,
+                                    "本次隐私输入",
+                                    Modifier.combinedClickable(
+                                            onClick = {
+                                                if (privateDraft && due == 0L) privateDraft = false
+                                                else protect()
+                                            },
+                                            onLongClick = ::protect,
+                                        )
+                                        .padding(12.dp),
+                                    tint =
+                                        if (privateDraft) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (draft.isNotEmpty() || file != null || uploading)
+                                FilledIconButton(
+                                    ::send,
+                                    enabled =
+                                        !s.sending &&
+                                            !muted &&
+                                            !uploading &&
+                                            (draft.isNotBlank() || file != null),
+                                ) {
+                                    if (s.sending || uploading)
+                                        CircularProgressIndicator(Modifier.size(20.dp))
+                                    else Icon(Icons.Rounded.ArrowUpward, "发送")
+                                }
                         }
                     }
+                    if (expanded)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (privateDraft) "隐私输入" else "全屏输入",
+                                Modifier.weight(1f),
+                                color = mutedInk,
+                            )
+                            FilledIconButton(
+                                ::send,
+                                enabled =
+                                    !muted &&
+                                        !s.sending &&
+                                        !uploading &&
+                                        (draft.isNotBlank() || file != null),
+                            ) {
+                                Icon(Icons.Rounded.ArrowUpward, "发送")
+                            }
+                        }
                 }
             }
     }
+    if (menu || tool == "聊天小组件")
+        ToolTray(
+            tool == "聊天小组件",
+            due > 0,
+            {
+                menu = false
+                tool = ""
+            },
+        ) { name ->
+            menu = false
+            when (name) {
+                "返回" -> {
+                    menu = true
+                    tool = ""
+                }
+                "图片或文件" -> {
+                    picking = true
+                    pick.launch(arrayOf("*/*"))
+                }
+                "定时发送" -> {
+                    val cal = java.util.Calendar.getInstance()
+                    android.app
+                        .DatePickerDialog(
+                            ctx,
+                            { _, y, m, d ->
+                                android.app
+                                    .TimePickerDialog(
+                                        ctx,
+                                        { _, h, min ->
+                                            cal.set(y, m, d, h, min, 0)
+                                            due = cal.timeInMillis
+                                            protect()
+                                        },
+                                        cal.get(java.util.Calendar.HOUR_OF_DAY),
+                                        cal.get(java.util.Calendar.MINUTE),
+                                        true,
+                                    )
+                                    .show()
+                            },
+                            cal.get(java.util.Calendar.YEAR),
+                            cal.get(java.util.Calendar.MONTH),
+                            cal.get(java.util.Calendar.DAY_OF_MONTH),
+                        )
+                        .show()
+                }
+                else -> tool = name
+            }
+        }
     when (tool) {
+        "好友名片",
+        "共享待办",
+        "倒计时" -> CardEditor(s, r, tool) { tool = "" }
         "天气",
         "位置" -> PlacePicker(s, r, if (tool == "天气") "weather" else "location") { tool = "" }
         "表情" -> StickerPicker(s, r) { tool = "" }
@@ -701,6 +767,7 @@ private fun Bubble(
     val visual = mime.startsWith("image/") || mime.startsWith("video/")
     val links = m.items("links")
     val widget = m.obj("widget")
+    val rich = widget.str("kind") in listOf("contact", "todo", "timer")
     val place = widget.str("kind") in listOf("weather", "location")
     val emoji =
         remember(text) {
@@ -713,7 +780,7 @@ private fun Bubble(
                         Character.isWhitespace(it)
                 }
         }
-    val bare = !m.optBoolean("burn") && (visual || links.isNotEmpty() || emoji || place)
+    val bare = !m.optBoolean("burn") && (visual || links.isNotEmpty() || emoji || place || rich)
     val from = m.optInt("from")
     val mine = from == s.me.uid
     val haptic = LocalHapticFeedback.current
@@ -771,8 +838,7 @@ private fun Bubble(
                     ),
                 color =
                     if (bare) androidx.compose.ui.graphics.Color.Transparent
-                    else if (mine) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    else if (mine) MaterialTheme.colorScheme.primaryContainer else paper,
                 shape =
                     if (bare) androidx.compose.ui.graphics.RectangleShape
                     else
@@ -802,7 +868,8 @@ private fun Bubble(
                             maxLines = 2,
                         )
                     if (m.has("file")) Attachment(s, r, m.obj("file"))
-                    if (place) PlaceCard(s, widget)
+                    if (rich) InlineCard(s, r, m, menu)
+                    else if (place) PlaceCard(s, widget)
                     else if (
                         links.firstOrNull()?.optBoolean("only") != true &&
                             !(visual && text == "📎 " + file.str("name"))

@@ -326,6 +326,8 @@ class Session(app: Application) : AndroidViewModel(app) {
         activity: String = "",
     ) {
         val r = current ?: return
+        // The first WebSocket frame must authenticate, even on an activity restart.
+        if (!connected) return
         if (id != r.room || (text.isNotEmpty() && (muted(r) || (!r.group && !live(r))))) return
         val shown = if (r.group && text.isNotEmpty()) "…" else text.take(4000)
         val body = json("room" to id, "text" to shown)

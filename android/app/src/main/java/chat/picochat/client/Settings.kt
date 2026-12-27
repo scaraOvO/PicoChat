@@ -17,7 +17,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -121,29 +123,33 @@ fun Account(s: Session) {
     var panel by remember { mutableStateOf("") }
     val close = { panel = "" }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ListItem(
-            {
+        Row(
+            Modifier.fillMaxWidth().clickable { panel = "个人资料" }.padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Avatar(me, size = 66)
+            Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Line(me.str("nick"))
+                    Text(
+                        me.str("nick"),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 21.sp,
+                        modifier = Modifier.weight(1f, false),
+                    )
                     Badges(me)
                 }
-            },
-            Modifier.clickable { panel = "个人资料" },
-            leadingContent = { Avatar(me, size = 60) },
-            supportingContent = {
-                Text("@" + me.str("name") + " · " + me.uid + "\n" + me.str("bio"))
-            },
-            trailingContent = { Icon(Icons.Rounded.Edit, "个人资料") },
-        )
-        Personal(s)
-        Header("外观")
-        Row(
-            Modifier.padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf("跟随系统", "浅色", "深色").forEachIndexed { i, label ->
-                FilterChip(s.theme == i, { s.theme = i }, { Text(label) })
+                Text("@" + me.str("name") + "  ·  " + me.uid, color = mutedInk, fontSize = 13.sp)
+                if (me.str("bio").isNotBlank()) Text(me.str("bio"), fontSize = 14.sp)
             }
+            Icon(Icons.Rounded.Edit, "个人资料", tint = accent)
+        }
+        HorizontalDivider(color = rule)
+        Personal(s)
+        HorizontalDivider(color = rule)
+        Header("外观")
+        Box(Modifier.padding(horizontal = 18.dp)) {
+            SwitchLine(listOf("跟随系统", "浅色", "深色"), s.theme) { s.theme = it }
         }
         Header("输入与隐私")
         Toggle("打字机", me.optBoolean("typewriter", true)) {
