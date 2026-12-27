@@ -122,7 +122,12 @@ fun Account(s: Session) {
     val close = { panel = "" }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ListItem(
-            { Text(me.str("nick") + " " + me.str("badge")) },
+            {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Line(me.str("nick"))
+                    Badges(me)
+                }
+            },
             Modifier.clickable { panel = "个人资料" },
             leadingContent = { Avatar(me, size = 60) },
             supportingContent = {
@@ -130,6 +135,16 @@ fun Account(s: Session) {
             },
             trailingContent = { Icon(Icons.Rounded.Edit, "个人资料") },
         )
+        Personal(s)
+        Header("外观")
+        Row(
+            Modifier.padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf("跟随系统", "浅色", "深色").forEachIndexed { i, label ->
+                FilterChip(s.theme == i, { s.theme = i }, { Text(label) })
+            }
+        }
         Header("输入与隐私")
         Toggle("打字机", me.optBoolean("typewriter", true)) {
             s.change("typewriter", json("enabled" to it))
@@ -327,6 +342,8 @@ fun RoomOptions(s: Session, r: Json, close: () -> Unit) {
             }
             if (r.str("announcement").isNotBlank()) Text(r.str("announcement"))
         }
+        if (!r.group) PairSpace(s, r)
+        WallpaperOptions(s, r)
         Header("会话")
         for ((key, label) in
             listOf("pin" to "置顶", "quiet" to "免打扰", "hidden" to "隐藏会话", "typing" to "打字机")) {

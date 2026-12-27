@@ -122,8 +122,20 @@ class Session(app: Application) : AndroidViewModel(app) {
     var messages by mutableStateOf(emptyList<Json>())
         private set
 
-    val writing = mutableStateMapOf<Int, String>()
+    val writing = mutableStateMapOf<Int, Json>()
+    private var failures = 0
+    private var version = ""
+    private var generation = 0
     private val expiries = mutableMapOf<Int, Job>()
+    private val style = getApplication<Application>().getSharedPreferences("appearance", 0)
+    private var mode by mutableIntStateOf(style.getInt("mode", 0))
+    var theme: Int
+        get() = mode
+        set(value) {
+            mode = value
+            style.edit { putInt("mode", value) }
+        }
+
     var busy by mutableStateOf(false)
     var sending by mutableStateOf(false)
     var connected by mutableStateOf(false)
@@ -144,7 +156,10 @@ class Session(app: Application) : AndroidViewModel(app) {
 
     fun title(r: Json) = r.str("title").ifBlank { name(peer(r)) }
 
-    fun live(r: Json) = me.optBoolean("typewriter", true) && r.pref.optBoolean("typing", true)
+    fun live(r: Json) =
+        r.optBoolean("shared", true) &&
+            me.optBoolean("typewriter", true) &&
+            r.pref.optBoolean("typing", true)
 
     fun boss(r: Json) = r.optInt("owner") == me.uid || me.uid in r.ids("admins")
 
@@ -156,7 +171,8 @@ class Session(app: Application) : AndroidViewModel(app) {
                 try {
                     refresh()
                 } catch (e: CancellationException) {
-                    throw e
+                    // A replaced login token invalidates a request, not the update loop.
+                    currentCoroutineContext().ensureActive()
                 } catch (e: Exception) {
                     error = e.message ?: "同步失败"
                 }
@@ -198,6 +214,22 @@ class Session(app: Application) : AndroidViewModel(app) {
         return result
     }
 
+    private val pictures =
+        object : android.util.LruCache<String, ByteArray>(16 * 1024 * 1024) {
+            override fun sizeOf(key: String, value: ByteArray) = value.size
+        }
+
+    suspend fun picture(room: String, key: String): ByteArray {
+        val cacheKey = "$room:$key"
+        pictures.get(cacheKey)?.let {
+            return it
+        }
+        val raw = api("download", json("room" to room, "key" to key)).str("data")
+        val bytes = withContext(Dispatchers.Default) { Base64.decode(raw, Base64.DEFAULT) }
+        if (selected == room) pictures.put(cacheKey, bytes)
+        return bytes
+    }
+
     fun change(op: String, body: Json, done: (Json) -> Unit = {}) = task {
         val result = api(op, body)
         sync()
@@ -229,6 +261,7 @@ class Session(app: Application) : AndroidViewModel(app) {
 
     private fun reset() {
         disconnect()
+        pictures.evictAll()
         vault.clear()
         token = ""
         state = Json()
@@ -237,6 +270,8 @@ class Session(app: Application) : AndroidViewModel(app) {
 
     fun open(id: String) {
         if (selected.isNotEmpty()) typing(selected, "")
+        generation++
+        version = ""
         selected = id
         messages = emptyList()
         clearWriters()
@@ -255,9 +290,21 @@ class Session(app: Application) : AndroidViewModel(app) {
         if (selected.isNotEmpty() && r == null) open("")
         if (r != null) {
             if (!r.group && !live(r)) clearWriters()
-            val rows = api("history", json("room" to r.room)).items("rows")
-            if (selected != r.room) return
-            messages = rows
+            val start = generation
+            val result = api("history", json("room" to r.room, "since" to version))
+            if (generation != start || selected != r.room) return
+            val ids = result.optJSONArray("ids")
+            val rows = result.items("rows")
+            // Unknown versions (including a bulk change or server restart) return a full snapshot.
+            if (ids == null) messages = rows
+            else if (ids.length() > 0) {
+                val changed = (0 until ids.length()).map { ids.getString(it) }.toSet()
+                messages =
+                    (messages.filterNot { it.str("_id") in changed } + rows).sortedBy {
+                        it.optLong("time")
+                    }
+            }
+            version = result.str("version")
         }
         for (item in rooms.filter { it.optInt("unread") > 0 }) {
             val last = item.str("lastId")
@@ -271,15 +318,29 @@ class Session(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun typing(id: String, text: String) {
+    fun typing(
+        id: String,
+        text: String,
+        start: Int = text.length,
+        end: Int = start,
+        activity: String = "",
+    ) {
         val r = current ?: return
         if (id != r.room || (text.isNotEmpty() && (muted(r) || (!r.group && !live(r))))) return
         val shown = if (r.group && text.isNotEmpty()) "…" else text.take(4000)
-        socket?.send(json("room" to id, "text" to shown).toString())
+        val body = json("room" to id, "text" to shown)
+        if (!r.group && shown.isNotEmpty()) {
+            body.put("cursor", minOf(start, end).coerceIn(0, shown.length))
+            body.put("end", maxOf(start, end).coerceIn(0, shown.length))
+            body.put("activity", activity)
+        }
+        socket?.send(body.toString())
     }
 
     private fun receive(ev: Json) {
+        failures = 0
         when (ev.str("type")) {
+            "widget" -> if (ev.room == selected) sync()
             "refresh" -> sync()
             "message" ->
                 if (ev.room == selected && ev.optInt("pat") > 0) {
@@ -298,7 +359,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                 expiries.remove(id)?.cancel()
                 if (ev.str("text").isEmpty()) writing.remove(id)
                 else {
-                    writing[id] = ev.str("text")
+                    writing[id] = ev
                     expiries[id] =
                         viewModelScope.launch {
                             delay(5000)
@@ -355,7 +416,11 @@ class Session(app: Application) : AndroidViewModel(app) {
                             else
                                 retry =
                                     viewModelScope.launch {
-                                        delay(2500)
+                                        delay(
+                                            (1000L shl failures).coerceAtMost(30000L) +
+                                                kotlin.random.Random.nextLong(400)
+                                        )
+                                        failures = minOf(failures + 1, 5)
                                         if (active) start()
                                     }
                         }

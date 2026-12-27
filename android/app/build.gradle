@@ -10,8 +10,8 @@ android {
         applicationId = 'chat.picochat.client'
         minSdk = 26
         targetSdk = 37
-        versionCode = 7
-        versionName = '0.6'
+        versionCode = 13
+        versionName = '0.10'
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -29,5 +29,6 @@ dependencies {
     implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.9.4'
     implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'io.coil-kt:coil-svg:2.7.0'
     implementation 'io.coil-kt:coil-compose:2.7.0'
 }

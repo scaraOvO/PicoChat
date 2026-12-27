@@ -31,16 +31,26 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.text.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.graphics.toColorInt
 import androidx.core.widget.doOnTextChanged
 import coil.compose.AsyncImage
 import kotlinx.coroutines.*
+import org.json.JSONArray
 
 private class DraftField(ctx: Context) : EditText(ctx) {
     var protect: () -> Unit = {}
     var changed: (String) -> Unit = {}
+    var selection: ((Int, Int) -> Unit)? = null
+
+    override fun onSelectionChanged(start: Int, end: Int) {
+        super.onSelectionChanged(start, end)
+        if (!syncing && start >= 0 && end >= 0) selection?.invoke(start, end)
+    }
+
     var syncing = false
 
     init {
@@ -79,7 +89,13 @@ fun Conversation(s: Session, r: Json) {
     var quote by remember { mutableStateOf<Json?>(null) }
     var file by remember { mutableStateOf<Json?>(null) }
     var uploading by remember { mutableStateOf(false) }
-    var burn by remember { mutableStateOf(false) }
+    var picked by remember { mutableStateOf(setOf<String>()) }
+    var batch by remember { mutableStateOf("") }
+    var gallery by remember { mutableStateOf("") }
+    var retry by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var picking by remember { mutableStateOf(false) }
+    var hit by remember { mutableIntStateOf(0) }
+    var caret by remember { mutableStateOf(0 to 0) }
     var due by remember { mutableLongStateOf(0) }
     var search by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -87,9 +103,61 @@ fun Conversation(s: Session, r: Json) {
     val list = rememberLazyListState()
     val ctx = LocalContext.current
     val muted = s.muted(r)
-    val rows = s.messages.filter { it.str("text").contains(query, true) }
+    val rows = s.messages
+    var processing by remember { mutableStateOf(false) }
+    val matches =
+        remember(rows, query) {
+            if (query.isBlank()) emptyList()
+            else
+                rows.indices.filter {
+                    rows[it].str("text").contains(query, true) ||
+                        rows[it].obj("file").str("name").contains(query, true)
+                }
+        }
+    val current = matches.getOrNull(hit)
+    LaunchedEffect(query, current) { if (current != null) list.scrollToItem(current) }
+    fun choose(m: Json) {
+        if (processing) return
+        val id = m.str("_id")
+        if (m.optBoolean("recalled") || m.optBoolean("burn") || m.has("box")) return
+        picked = if (id in picked) picked - id else if (picked.size < 50) picked + id else picked
+    }
+    LaunchedEffect(rows) {
+        if (picked.isNotEmpty())
+            picked =
+                picked.intersect(
+                    rows.filterNot { it.optBoolean("recalled") }.map { it.str("_id") }.toSet()
+                )
+        if (hit >= matches.size) hit = 0
+    }
+    LaunchedEffect(
+        privateDraft,
+        tool,
+        uploading,
+        picking,
+        caret,
+        draft,
+        due,
+        s.connected,
+        s.live(r),
+    ) {
+        if (privateDraft || due > 0) {
+            s.typing(r.room, "")
+            return@LaunchedEffect
+        }
+        val activity =
+            when {
+                uploading -> "upload"
+                picking -> "file"
+                tool == "表情" -> "emoji"
+                else -> ""
+            }
+        if (activity.isNotEmpty()) s.typing(r.room, "…", activity = activity)
+        else s.typing(r.room, draft, caret.first, caret.second)
+    }
     fun back() {
-        if (expanded) expanded = false
+        if (picked.isNotEmpty()) picked = emptySet()
+        else if (expanded) expanded = false
         else if (search) {
             search = false
             query = ""
@@ -106,8 +174,13 @@ fun Conversation(s: Session, r: Json) {
         val body = json("room" to r.room, "text" to draft)
         quote?.let { body.put("reply", it.str("_id")) }
         file?.let { body.put("file", it.str("key")) }
-        if (burn) body.put("burn", true)
+
         if (due > 0) body.put("due", due)
+        val payload = body.toString()
+        val key =
+            retry?.takeIf { it.first == payload }?.second ?: java.util.UUID.randomUUID().toString()
+        retry = payload to key
+        body.put("clientId", key)
         s.sending = true
         s.task {
             try {
@@ -117,7 +190,7 @@ fun Conversation(s: Session, r: Json) {
                 quote = null
                 file = null
                 expanded = false
-                burn = false
+                retry = null
                 privateDraft = false
                 if (due > 0) s.error = "已安排发送"
                 due = 0
@@ -129,6 +202,7 @@ fun Conversation(s: Session, r: Json) {
     }
     val pick =
         rememberLauncherForActivityResult(OpenDocument()) { uri ->
+            picking = false
             if (uri != null) {
                 uploading = true
                 s.task {
@@ -160,9 +234,16 @@ fun Conversation(s: Session, r: Json) {
         TopAppBar(
             title = {
                 Column {
-                    Line(s.title(r))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Line(s.title(r))
+                        if (!r.group) Badges(s.peer(r))
+                    }
                     Text(
-                        if (r.group) "${r.ids("members").size} 人" else s.peer(r).str("status"),
+                        if (r.group) "${r.ids("members").size} 人"
+                        else
+                            listOf(s.peer(r).str("status"), mood(s.peer(r)))
+                                .filter { it.isNotEmpty() }
+                                .joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
@@ -178,23 +259,106 @@ fun Conversation(s: Session, r: Json) {
                 }
             },
         )
-        AnimatedVisibility(search && !expanded) { Input("搜索消息", query) { query = it } }
-        if (!expanded) {
-            if (r.str("announcement").isNotEmpty()) Header(r.str("announcement"))
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth().pointerInput(focus) {
-                    detectTapGestures { focus.clearFocus() }
-                },
-                state = list,
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        AnimatedVisibility(search && !expanded) {
+            Row(
+                Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(rows, key = { it.str("_id") }) { msg ->
-                    Box(Modifier.animateItem()) {
-                        Bubble(s, r, msg, { options = msg }, { revealed = it })
+                Box(Modifier.weight(1f)) {
+                    Input("搜索消息", query) {
+                        query = it
+                        hit = 0
                     }
                 }
-                item { Spacer(Modifier.height(1.dp)) }
+                Text("${if(current==null)0 else hit+1}/${matches.size}")
+                Action(Icons.Rounded.KeyboardArrowUp, "上一条") {
+                    if (matches.isNotEmpty()) hit = (hit + matches.size - 1) % matches.size
+                }
+                Action(Icons.Rounded.KeyboardArrowDown, "下一条") {
+                    if (matches.isNotEmpty()) hit = (hit + 1) % matches.size
+                }
+            }
+        }
+        if (!expanded) {
+            if (r.str("announcement").isNotEmpty()) Header(r.str("announcement"))
+            val tint =
+                remember(r.pref.str("background")) {
+                    runCatching {
+                            androidx.compose.ui.graphics.Color(
+                                r.pref.str("background").toColorInt()
+                            )
+                        }
+                        .getOrDefault(androidx.compose.ui.graphics.Color.Transparent)
+                }
+            Box(Modifier.weight(1f).fillMaxWidth().background(tint)) {
+                Backdrop(s, r, r.str("wallpaper"), Modifier.matchParentSize())
+                LazyColumn(
+                    Modifier.fillMaxSize().pointerInput(focus) {
+                        detectTapGestures { focus.clearFocus() }
+                    },
+                    state = list,
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    itemsIndexed(rows, key = { _, m -> m.str("_id") }) { i, msg ->
+                        val stamp = msg.optLong("time")
+                        val previous = rows.getOrNull(i - 1)?.optLong("time") ?: 0L
+                        Column(Modifier.animateItem()) {
+                            if (
+                                previous == 0L ||
+                                    stamp - previous >= 300000L ||
+                                    localDate(stamp) != localDate(previous)
+                            ) {
+                                Text(
+                                    messageTime(stamp),
+                                    Modifier.align(Alignment.CenterHorizontally)
+                                        .padding(vertical = 6.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            val selected = msg.str("_id") in picked
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .background(
+                                        when {
+                                            selected -> MaterialTheme.colorScheme.secondaryContainer
+                                            i == current ->
+                                                MaterialTheme.colorScheme.tertiaryContainer
+                                            else -> androidx.compose.ui.graphics.Color.Transparent
+                                        },
+                                        RoundedCornerShape(16.dp),
+                                    )
+                            ) {
+                                Bubble(
+                                    s,
+                                    r,
+                                    msg,
+                                    { options = msg },
+                                    { revealed = it },
+                                    query,
+                                    { gallery = it },
+                                )
+                                if (picked.isNotEmpty())
+                                    Box(
+                                        Modifier.matchParentSize().clickable { choose(msg) },
+                                        contentAlignment =
+                                            if (msg.optInt("from") == s.me.uid)
+                                                Alignment.CenterStart
+                                            else Alignment.CenterEnd,
+                                    ) {
+                                        Icon(
+                                            if (selected) Icons.Rounded.CheckCircle
+                                            else Icons.Rounded.RadioButtonUnchecked,
+                                            "选择",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                            }
+                        }
+                    }
+                    item { Spacer(Modifier.height(1.dp)) }
+                }
             }
             if (!following && !search) {
                 FilledTonalIconButton(
@@ -222,188 +386,191 @@ fun Conversation(s: Session, r: Json) {
                     } else if (s.live(r)) {
                         Avatar(s.peer(r), size = 24)
                         Spacer(Modifier.width(6.dp))
-                        val blink = rememberInfiniteTransition(label = "typing")
-                        val opacity by
-                            blink.animateFloat(
-                                .2f,
-                                1f,
-                                infiniteRepeatable(tween(500), RepeatMode.Reverse),
-                                label = "cursor",
-                            )
-                        Text(
-                            s.writing.values.first(),
-                            Modifier.weight(1f, false),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text("▏", color = MaterialTheme.colorScheme.primary.copy(alpha = opacity))
+                        LivePreview(s.writing.values.first(), if (privateDraft) "" else draft)
                     }
                 }
         }
-        Surface(
-            Modifier.then(if (expanded) Modifier.weight(1f) else Modifier)
-                .padding(12.dp)
-                .fillMaxWidth()
-                .animateContentSize(),
-            shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ) {
-            Column(Modifier.padding(10.dp)) {
-                if (quote != null || file != null || burn || due > 0)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            listOfNotNull(
-                                    quote?.str("text"),
-                                    file?.str("name"),
-                                    if (burn) "阅后即焚" else null,
-                                    if (due > 0) clock(due) else null,
-                                )
-                                .joinToString(" · "),
-                            Modifier.weight(1f),
-                            maxLines = 1,
-                        )
-                        Action(Icons.Rounded.Close, "清除") {
-                            quote = null
-                            file = null
-                            burn = false
-                            due = 0
-                        }
-                    }
-                Row(Modifier.then(if (expanded) Modifier.weight(1f) else Modifier)) {
-                    val colors = MaterialTheme.colorScheme
-                    AndroidView(
-                        factory = { DraftField(it) },
-                        modifier =
-                            Modifier.weight(1f)
-                                .padding(10.dp)
-                                .then(
-                                    if (expanded) Modifier.fillMaxHeight()
-                                    else Modifier.heightIn(32.dp, 120.dp)
-                                ),
-                        update = { v ->
-                            v.protect = { if (!r.group) protect() }
-                            v.changed = { text ->
-                                draft = text
-                                if (!privateDraft || r.group) s.typing(r.room, text)
-                            }
-                            v.isEnabled = !muted && !s.sending
-                            v.setTextColor(colors.onSurface.toArgb())
-                            v.setHintTextColor(colors.onSurfaceVariant.toArgb())
-                            v.hint = if (muted) "已禁言" else if (privateDraft) "隐私输入" else "消息"
-                            if (v.text.toString() != draft) {
-                                v.syncing = true
-                                v.setText(draft)
-                                v.setSelection(draft.length)
-                                v.syncing = false
-                            }
-                        },
-                    )
-                    Action(
-                        if (expanded) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                        if (expanded) "收起" else "全屏输入",
-                    ) {
-                        expanded = !expanded
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box {
-                        IconButton({ menu = true }, enabled = !muted && !s.sending && !uploading) {
-                            Icon(Icons.Rounded.Add, "更多")
-                        }
-                        DropdownMenu(menu, { menu = false }) {
-                            listOf(
-                                    "表情" to Icons.Rounded.EmojiEmotions,
-                                    "位置" to Icons.Rounded.LocationOn,
-                                    "天气" to Icons.Rounded.WbSunny,
-                                )
-                                .forEach { (label, icon) ->
-                                    DropdownMenuItem(
-                                        { Text(label) },
-                                        {
-                                            menu = false
-                                            tool = label
-                                        },
-                                        leadingIcon = { Icon(icon, null) },
-                                        enabled = !burn && due == 0L,
+        if (picked.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Action(Icons.Rounded.Close, "取消") { picked = emptySet() }
+                Text("${picked.size}/50")
+                Spacer(Modifier.weight(1f))
+                Action(Icons.Rounded.Star, "收藏") { batch = "star" }
+                Action(Icons.AutoMirrored.Rounded.Forward, "转发") { batch = "forward" }
+                Action(Icons.Rounded.Delete, "删除") { batch = "delete" }
+            }
+        } else
+            Surface(
+                Modifier.then(if (expanded) Modifier.weight(1f) else Modifier)
+                    .padding(12.dp)
+                    .fillMaxWidth()
+                    .animateContentSize(),
+                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Column(Modifier.padding(10.dp)) {
+                    if (quote != null || file != null || due > 0)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                listOfNotNull(
+                                        quote?.str("text"),
+                                        file?.str("name"),
+                                        if (due > 0) clock(due) else null,
                                     )
-                                }
+                                    .joinToString(" · "),
+                                Modifier.weight(1f),
+                                maxLines = 1,
+                            )
+                            Action(Icons.Rounded.Close, "清除") {
+                                quote = null
+                                file = null
 
-                            DropdownMenuItem(
-                                { Text("图片、视频或文件") },
-                                {
-                                    menu = false
-                                    burn = false
-                                    pick.launch(arrayOf("*/*"))
-                                },
-                            )
-                            DropdownMenuItem(
-                                { Text("阅后即焚") },
-                                {
-                                    menu = false
-                                    protect()
-                                    burn = true
-                                    file = null
-                                },
-                            )
-                            DropdownMenuItem(
-                                { Text("定时发送") },
-                                {
-                                    menu = false
-                                    val cal = java.util.Calendar.getInstance()
-                                    android.app
-                                        .DatePickerDialog(
-                                            ctx,
-                                            { _, y, m, d ->
-                                                android.app
-                                                    .TimePickerDialog(
-                                                        ctx,
-                                                        { _, h, min ->
-                                                            cal.set(y, m, d, h, min, 0)
-                                                            due = cal.timeInMillis
-                                                            protect()
-                                                        },
-                                                        cal.get(java.util.Calendar.HOUR_OF_DAY),
-                                                        cal.get(java.util.Calendar.MINUTE),
-                                                        true,
-                                                    )
-                                                    .show()
-                                            },
-                                            cal.get(java.util.Calendar.YEAR),
-                                            cal.get(java.util.Calendar.MONTH),
-                                            cal.get(java.util.Calendar.DAY_OF_MONTH),
-                                        )
-                                        .show()
-                                },
-                            )
+                                due = 0
+                            }
+                        }
+                    Row(Modifier.then(if (expanded) Modifier.weight(1f) else Modifier)) {
+                        val colors = MaterialTheme.colorScheme
+                        AndroidView(
+                            factory = { DraftField(it) },
+                            modifier =
+                                Modifier.weight(1f)
+                                    .padding(10.dp)
+                                    .then(
+                                        if (expanded) Modifier.fillMaxHeight()
+                                        else Modifier.heightIn(32.dp, 120.dp)
+                                    ),
+                            update = { v ->
+                                v.protect = { if (!r.group) protect() }
+                                v.changed = { text ->
+                                    draft = text
+                                    val pos = v.selectionStart.takeIf { it >= 0 } ?: text.length
+                                    caret = pos to (v.selectionEnd.takeIf { it >= 0 } ?: pos)
+                                }
+                                v.selection = { a, b -> caret = a to b }
+                                v.isEnabled = !muted && !s.sending
+                                v.setTextColor(colors.onSurface.toArgb())
+                                v.setHintTextColor(colors.onSurfaceVariant.toArgb())
+                                v.hint = if (muted) "已禁言" else if (privateDraft) "隐私输入" else "消息"
+                                if (v.text.toString() != draft) {
+                                    v.syncing = true
+                                    v.setText(draft)
+                                    v.setSelection(draft.length)
+                                    v.syncing = false
+                                }
+                            },
+                        )
+                        Action(
+                            if (expanded) Icons.Rounded.FullscreenExit
+                            else Icons.Rounded.Fullscreen,
+                            if (expanded) "收起" else "全屏输入",
+                        ) {
+                            expanded = !expanded
                         }
                     }
-                    Spacer(Modifier.weight(1f))
-                    if (!r.group) {
-                        Icon(
-                            if (privateDraft) Icons.Rounded.VisibilityOff
-                            else Icons.Rounded.Visibility,
-                            "本次隐私输入",
-                            Modifier.combinedClickable(onClick = ::protect, onLongClick = ::protect)
-                                .padding(12.dp),
-                            tint =
-                                if (privateDraft) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    FilledIconButton(
-                        ::send,
-                        enabled =
-                            !s.sending &&
-                                !muted &&
-                                !uploading &&
-                                (draft.isNotBlank() || file != null),
-                    ) {
-                        if (s.sending || uploading) CircularProgressIndicator(Modifier.size(20.dp))
-                        else Icon(Icons.Rounded.ArrowUpward, "发送")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            IconButton(
+                                { menu = true },
+                                enabled = !muted && !s.sending && !uploading,
+                            ) {
+                                Icon(Icons.Rounded.Add, "更多")
+                            }
+                            DropdownMenu(menu, { menu = false }) {
+                                listOf(
+                                        "表情" to Icons.Rounded.EmojiEmotions,
+                                        "位置" to Icons.Rounded.LocationOn,
+                                        "天气" to Icons.Rounded.WbSunny,
+                                    )
+                                    .forEach { (label, icon) ->
+                                        DropdownMenuItem(
+                                            { Text(label) },
+                                            {
+                                                menu = false
+                                                tool = label
+                                            },
+                                            leadingIcon = { Icon(icon, null) },
+                                            enabled = due == 0L,
+                                        )
+                                    }
+
+                                DropdownMenuItem(
+                                    { Text("图片、视频或文件") },
+                                    {
+                                        menu = false
+
+                                        picking = true
+                                        pick.launch(arrayOf("*/*"))
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    { Text("定时发送") },
+                                    {
+                                        menu = false
+                                        val cal = java.util.Calendar.getInstance()
+                                        android.app
+                                            .DatePickerDialog(
+                                                ctx,
+                                                { _, y, m, d ->
+                                                    android.app
+                                                        .TimePickerDialog(
+                                                            ctx,
+                                                            { _, h, min ->
+                                                                cal.set(y, m, d, h, min, 0)
+                                                                due = cal.timeInMillis
+                                                                protect()
+                                                            },
+                                                            cal.get(java.util.Calendar.HOUR_OF_DAY),
+                                                            cal.get(java.util.Calendar.MINUTE),
+                                                            true,
+                                                        )
+                                                        .show()
+                                                },
+                                                cal.get(java.util.Calendar.YEAR),
+                                                cal.get(java.util.Calendar.MONTH),
+                                                cal.get(java.util.Calendar.DAY_OF_MONTH),
+                                            )
+                                            .show()
+                                    },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (!r.group) {
+                            Icon(
+                                if (privateDraft) Icons.Rounded.VisibilityOff
+                                else Icons.Rounded.Visibility,
+                                "本次隐私输入",
+                                Modifier.combinedClickable(
+                                        onClick = {
+                                            if (privateDraft && due == 0L) privateDraft = false
+                                            else protect()
+                                        },
+                                        onLongClick = ::protect,
+                                    )
+                                    .padding(12.dp),
+                                tint =
+                                    if (privateDraft) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        FilledIconButton(
+                            ::send,
+                            enabled =
+                                !s.sending &&
+                                    !muted &&
+                                    !uploading &&
+                                    (draft.isNotBlank() || file != null),
+                        ) {
+                            if (s.sending || uploading)
+                                CircularProgressIndicator(Modifier.size(20.dp))
+                            else Icon(Icons.Rounded.ArrowUpward, "发送")
+                        }
                     }
                 }
             }
-        }
     }
     when (tool) {
         "天气",
@@ -411,7 +578,60 @@ fun Conversation(s: Session, r: Json) {
         "表情" -> StickerPicker(s, r) { tool = "" }
     }
     if (settings) RoomOptions(s, r) { settings = false }
-    options?.let { msg -> MessageMenu(s, r, msg, { options = null }, { quote = msg }) }
+    options?.let { msg ->
+        MessageMenu(s, r, msg, { options = null }, { quote = msg }, { choose(msg) })
+    }
+    if (gallery.isNotEmpty()) {
+        val files =
+            remember(rows) {
+                rows.map { it.obj("file") }.filter { it.str("mime").startsWith("image/") }
+            }
+        val idx = files.indexOfFirst { it.str("key") == gallery }
+        if (idx >= 0) Gallery(s, r, files, idx) { gallery = "" }
+        else LaunchedEffect(idx) { gallery = "" }
+    }
+    if (batch.isNotEmpty()) {
+        fun applyBatch(dest: String = "") {
+            if (processing) return
+            processing = true
+            val cmd = batch
+            batch = ""
+            val ids = rows.map { it.str("_id") }.filter { it in picked }
+            s.task {
+                try {
+                    if (cmd == "forward") {
+                        for (id in ids) {
+                            s.api("send", json("room" to dest, "source" to r.room, "forward" to id))
+                            picked = picked - id
+                        }
+                    } else {
+                        s.api(
+                            "batch",
+                            json("room" to r.room, "cmd" to cmd, "ids" to JSONArray(ids)),
+                        )
+                        picked = picked - ids.toSet()
+                    }
+                } finally {
+                    processing = false
+                    s.sync()
+                }
+            }
+        }
+        if (batch == "forward")
+            Panel("转发到", { batch = "" }) {
+                s.rooms.forEach { dest ->
+                    ListItem({ Line(s.title(dest)) }, Modifier.clickable { applyBatch(dest.room) })
+                }
+            }
+        else if (batch == "delete")
+            AlertDialog(
+                { batch = "" },
+                title = { Text("仅删除自己的记录？") },
+                confirmButton = { TextButton({ applyBatch() }) { Text("删除") } },
+                dismissButton = { TextButton({ batch = "" }) { Text("取消") } },
+            )
+        else LaunchedEffect(batch) { applyBatch() }
+    }
     if (revealed.isNotEmpty()) {
         LaunchedEffect(revealed) {
             delay(10000)
@@ -430,6 +650,17 @@ fun Conversation(s: Session, r: Json) {
     }
 }
 
+private fun localDate(stamp: Long) =
+    java.time.Instant.ofEpochMilli(stamp).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+
+private fun messageTime(stamp: Long) =
+    java.text
+        .SimpleDateFormat(
+            if (android.text.format.DateUtils.isToday(stamp)) "HH:mm" else "yyyy-MM-dd HH:mm",
+            java.util.Locale.getDefault(),
+        )
+        .format(java.util.Date(stamp))
+
 private fun Session.action(
     r: Json,
     m: Json,
@@ -444,15 +675,20 @@ private fun Session.action(
     )
 
 @Composable
-private fun Bubble(s: Session, r: Json, m: Json, menu: () -> Unit, reveal: (String) -> Unit) {
+private fun Bubble(
+    s: Session,
+    r: Json,
+    m: Json,
+    menu: () -> Unit,
+    reveal: (String) -> Unit,
+    query: String,
+    view: (String) -> Unit,
+) {
     val text = m.str("text")
-    if (m.optInt("pat") != 0 && !m.optBoolean("recalled")) {
+    if (m.optInt("pat") != 0 || m.optBoolean("recalled")) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Text(
-                text +
-                    m.obj("reactions").let { obj ->
-                        obj.keys().asSequence().joinToString("") { obj.str(it) }
-                    },
+                if (m.optBoolean("recalled")) "消息已撤回" else text,
                 Modifier.combinedClickable(onClick = {}, onLongClick = menu).padding(6.dp),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -515,90 +751,144 @@ private fun Bubble(s: Session, r: Json, m: Json, menu: () -> Unit, reveal: (Stri
             }
             Spacer(Modifier.width(8.dp))
         }
-        Surface(
-            Modifier.widthIn(max = 285.dp)
-                .combinedClickable(
-                    onLongClick = menu,
-                    onDoubleClick = {
-                        if (!m.optBoolean("burn") && !m.optBoolean("recalled"))
-                            s.action(r, m, "react", "👍")
-                    },
-                    onClick = {
-                        if (m.optBoolean("burn") && !m.optBoolean("consumed"))
-                            s.action(r, m, "open") { reveal(it.str("text")) }
-                    },
-                ),
-            color =
-                if (bare) androidx.compose.ui.graphics.Color.Transparent
-                else if (mine) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape =
-                if (bare) androidx.compose.ui.graphics.RectangleShape
-                else
-                    RoundedCornerShape(
-                        20.dp,
-                        20.dp,
-                        if (mine) 5.dp else 20.dp,
-                        if (mine) 20.dp else 5.dp,
-                    ),
+        Column(
+            Modifier.widthIn(max = 285.dp),
+            horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
         ) {
-            Column(
-                if (bare) Modifier else Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            Surface(
+                Modifier.widthIn(max = 285.dp)
+                    .combinedClickable(
+                        onLongClick = menu,
+                        onDoubleClick = {
+                            if (!m.optBoolean("burn") && !m.optBoolean("recalled"))
+                                s.action(r, m, "react", "👍")
+                        },
+                        onClick = {
+                            if (mime.startsWith("image/")) view(file.str("key"))
+                            else if (m.optBoolean("burn") && !m.optBoolean("consumed"))
+                                s.action(r, m, "open") { reveal(it.str("text")) }
+                        },
+                    ),
+                color =
+                    if (bare) androidx.compose.ui.graphics.Color.Transparent
+                    else if (mine) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape =
+                    if (bare) androidx.compose.ui.graphics.RectangleShape
+                    else
+                        RoundedCornerShape(
+                            20.dp,
+                            20.dp,
+                            if (mine) 5.dp else 20.dp,
+                            if (mine) 20.dp else 5.dp,
+                        ),
             ) {
-                if (r.group && !mine)
-                    Text(
-                        s.name(s.user(from)),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                Column(
+                    if (bare) Modifier else Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (r.group && !mine)
+                        Text(
+                            s.name(s.user(from)),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    if (m.has("reply"))
+                        Text(
+                            "↪ " +
+                                (s.messages.find { it.str("_id") == m.str("reply") }?.str("text")
+                                    ?: "消息不可用"),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                        )
+                    if (m.has("file")) Attachment(s, r, m.obj("file"))
+                    if (place) PlaceCard(s, widget)
+                    else if (
+                        links.firstOrNull()?.optBoolean("only") != true &&
+                            !(visual && text == "📎 " + file.str("name"))
                     )
-                if (m.has("reply"))
-                    Text(
-                        "↪ " +
-                            (s.messages.find { it.str("_id") == m.str("reply") }?.str("text")
-                                ?: "消息不可用"),
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2,
-                    )
-                if (m.has("file")) Attachment(s, r, m.obj("file"))
-                if (place) PlaceCard(s, widget)
-                else if (
-                    links.firstOrNull()?.optBoolean("only") != true &&
-                        !(visual && text == "📎 " + file.str("name"))
-                )
-                    Text(
-                        text,
-                        style =
-                            if (emoji) MaterialTheme.typography.headlineLarge
-                            else MaterialTheme.typography.bodyLarge,
-                    )
-                links.forEachIndexed { index, link ->
-                    LinkCard(s, r.room, m.str("_id"), index, link)
-                }
-                val choices = m.optJSONArray("options")
-                if (choices != null)
-                    for (i in 0 until choices.length()) {
-                        val votes = m.obj("votes")
-                        val n = votes.keys().asSequence().count { votes.optInt(it) == i }
-                        TextButton({
-                            s.change(
-                                "message",
-                                json(
-                                    "room" to r.room,
-                                    "mid" to m.str("_id"),
-                                    "cmd" to "vote",
-                                    "index" to i,
-                                ),
-                            )
-                        }) {
-                            Text(choices.getString(i) + " · " + n)
-                        }
+                        Text(
+                            buildAnnotatedString {
+                                append(text)
+                                val pos = text.indexOf(query, ignoreCase = true)
+                                if (query.isNotBlank() && pos >= 0)
+                                    addStyle(
+                                        SpanStyle(
+                                            background =
+                                                androidx.compose.ui.graphics.Color(0xffffdc75),
+                                            color = androidx.compose.ui.graphics.Color.Black,
+                                        ),
+                                        pos,
+                                        pos + query.length,
+                                    )
+                            },
+                            style =
+                                if (emoji) MaterialTheme.typography.headlineLarge
+                                else MaterialTheme.typography.bodyLarge,
+                        )
+                    links.forEachIndexed { index, link ->
+                        LinkCard(s, r.room, m.str("_id"), index, link)
                     }
-                val reactions = m.obj("reactions")
-                if (reactions.length() > 0)
-                    Text(reactions.keys().asSequence().joinToString("") { reactions.str(it) })
-                Text(clock(time) + " " + receipt, style = MaterialTheme.typography.labelSmall)
+                    val choices = m.optJSONArray("options")
+                    if (choices != null)
+                        for (i in 0 until choices.length()) {
+                            val votes = m.obj("votes")
+                            val n = votes.keys().asSequence().count { votes.optInt(it) == i }
+                            TextButton({
+                                s.change(
+                                    "message",
+                                    json(
+                                        "room" to r.room,
+                                        "mid" to m.str("_id"),
+                                        "cmd" to "vote",
+                                        "index" to i,
+                                    ),
+                                )
+                            }) {
+                                Text(choices.getString(i) + " · " + n)
+                            }
+                        }
+                    if (receipt.isNotEmpty())
+                        Text(
+                            when (receipt) {
+                                "已读" -> "✓✓"
+                                "已送达" -> "✓✓"
+                                else -> "✓"
+                            },
+                            Modifier.align(Alignment.End),
+                            style = MaterialTheme.typography.labelSmall,
+                            color =
+                                if (receipt == "已读") MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outline,
+                        )
+                }
             }
+            val reactions = m.obj("reactions")
+            val counts =
+                remember(m) {
+                    reactions
+                        .keys()
+                        .asSequence()
+                        .flatMap { listOf(reactions.str(it)) + m.obj("extraReactions").strings(it) }
+                        .groupingBy { it }
+                        .eachCount()
+                }
+            if (counts.isNotEmpty())
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    for ((e, n) in counts) {
+                        val uid = s.me.uid.toString()
+                        val active =
+                            reactions.str(uid) == e || e in m.obj("extraReactions").strings(uid)
+                        FilterChip(
+                            active,
+                            { s.action(r, m, "react", e) },
+                            { Text(if (n > 1) "$e $n" else e) },
+                        )
+                    }
+                }
         }
     }
 }
@@ -614,7 +904,7 @@ private fun Attachment(s: Session, r: Json, file: Json) {
     if (file.str("mime").startsWith("image/")) {
         LaunchedEffect(file.str("key")) {
             try {
-                bytes = load()
+                bytes = s.picture(r.room, file.str("key"))
             } catch (e: java.util.concurrent.CancellationException) {
                 throw e
             } catch (_: Exception) {}
@@ -655,11 +945,19 @@ private fun Attachment(s: Session, r: Json, file: Json) {
 }
 
 @Composable
-private fun MessageMenu(s: Session, r: Json, m: Json, close: () -> Unit, reply: () -> Unit) {
+private fun MessageMenu(
+    s: Session,
+    r: Json,
+    m: Json,
+    close: () -> Unit,
+    reply: () -> Unit,
+    choose: () -> Unit,
+) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var forward by remember { mutableStateOf(false) }
     Panel("消息", close) {
+        Text(messageTime(m.optLong("time")))
         if (forward) {
             s.rooms.forEach { dest ->
                 ListItem(
@@ -687,6 +985,10 @@ private fun MessageMenu(s: Session, r: Json, m: Json, close: () -> Unit, reply: 
                     }
                 }
                 Row {
+                    Action(Icons.Rounded.Checklist, "多选") {
+                        choose()
+                        close()
+                    }
                     Action(Icons.Rounded.ContentCopy, "复制") {
                         scope.launch {
                             clipboard.setClipEntry(

@@ -38,7 +38,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val dark = isSystemInDarkTheme()
+            val dark =
+                when (session.theme) {
+                    1 -> false
+                    2 -> true
+                    else -> isSystemInDarkTheme()
+                }
             val colors =
                 if (dark)
                     darkColorScheme(
@@ -281,6 +286,7 @@ private fun Home(s: Session) {
     var menu by remember { mutableStateOf(false) }
     var panel by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
+    var filter by remember { mutableIntStateOf(0) }
     var hidden by remember { mutableStateOf(false) }
     val labels = listOf("消息", "好友", "我")
     val icons = listOf(Icons.Rounded.ChatBubble, Icons.Rounded.People, Icons.Rounded.Person)
@@ -342,11 +348,29 @@ private fun Home(s: Session) {
             else {
                 val list =
                     s.rooms.filter { r ->
-                        (if (index == 1) !r.group else r.pref.optBoolean("hidden") == hidden) &&
+                        (if (index == 1) !r.group
+                        else
+                            r.pref.optBoolean("hidden") == hidden &&
+                                when (filter) {
+                                    1 -> r.optInt("unread") > 0
+                                    2 -> r.group
+                                    else -> true
+                                }) &&
                             (s.title(r).contains(search, true) ||
                                 (!r.group && s.peer(r).str("name").contains(search, true)))
                     }
                 LazyColumn(Modifier.fillMaxSize()) {
+                    if (index == 0)
+                        item {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf("全部", "未读", "群聊").forEachIndexed { i, name ->
+                                    FilterChip(filter == i, { filter = i }, { Text(name) })
+                                }
+                            }
+                        }
                     item {
                         OutlinedTextField(
                             search,
@@ -408,7 +432,12 @@ private fun Home(s: Session) {
                         items(rows, key = { it.room }) { room ->
                             val p = if (room.group) room else s.peer(room)
                             ListItem(
-                                { Line(s.title(room)) },
+                                {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Line(s.title(room))
+                                        if (!room.group) Badges(p)
+                                    }
+                                },
                                 Modifier.animateItem().clickable { s.open(room.room) },
                                 colors =
                                     ListItemDefaults.colors(
