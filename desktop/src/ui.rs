@@ -1,24 +1,2135 @@
+use crate::net::{self, Event};
 use gpui::{prelude::*, *};
-pub struct Pico;
+use gpui_component::{
+    Theme, ThemeMode,
+    input::{Input, InputEvent, InputState},
+};
+use gpui_kit_assets::IconName as I;
+use serde_json::{Value as V, json};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+fn s(v: &V) -> &str {
+    v.as_str().unwrap_or("")
+}
+fn n(v: &V) -> i64 {
+    v.as_i64().unwrap_or(0)
+}
+fn list(v: &V) -> &[V] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn stamp() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+fn clock(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|d| {
+            let d = d.with_timezone(&chrono::Local);
+            d.format(if d.date_naive() == chrono::Local::now().date_naive() {
+                "%H:%M"
+            } else {
+                "%m/%d %H:%M"
+            })
+            .to_string()
+        })
+        .unwrap_or_default()
+}
+fn spring(t: f32) -> f32 {
+    if t >= 1. {
+        1.
+    } else {
+        1. - (-7. * t).exp() * ((9. * t).cos() + 7. / 9. * (9. * t).sin())
+    }
+}
+fn merge(rows: &mut Vec<V>, v: &V) {
+    if v["ids"].is_array() {
+        rows.retain(|m| !list(&v["ids"]).contains(&m["_id"]))
+    } else {
+        rows.clear()
+    }
+    rows.extend_from_slice(list(&v["rows"]));
+    rows.sort_by_key(|m| n(&m["time"]));
+}
+fn utf16_byte(text: &str, index: i64) -> usize {
+    let mut units = 0;
+    for (i, c) in text.char_indices() {
+        units += c.len_utf16() as i64;
+        if units > index {
+            return i;
+        }
+    }
+    text.len()
+}
+fn preview_text(v: &V) -> StyledText {
+    let mut text = s(&v["text"]).to_string();
+    let a = utf16_byte(&text, n(&v["cursor"]));
+    let b = v["selectionEnd"]
+        .as_i64()
+        .map(|idx| utf16_byte(&text, idx))
+        .unwrap_or(a);
+    if a == b {
+        text.insert(a, '▏');
+        StyledText::new(text)
+    } else {
+        StyledText::new(text).with_highlights([(
+            a.min(b)..a.max(b),
+            HighlightStyle {
+                background_color: Some(rgba(0x24ba9a60).into()),
+                ..Default::default()
+            },
+        )])
+    }
+}
+fn reactions(m: &V, uid: i64) -> BTreeMap<String, (usize, bool)> {
+    let mut map = BTreeMap::new();
+    for field in ["reactions", "extraReactions"] {
+        if let Some(obj) = m[field].as_object() {
+            for (id, v) in obj {
+                for e in std::iter::once(v).chain(list(v)).filter_map(V::as_str) {
+                    let entry = map.entry(e.to_string()).or_insert((0, false));
+                    entry.0 += 1;
+                    entry.1 |= *id == uid.to_string();
+                }
+            }
+        }
+    }
+    map
+}
+type C<'a> = Context<'a, Pico>;
+type Field = Entity<InputState>;
+fn put(f: &Field, value: String, w: &mut Window, cx: &mut C) {
+    f.update(cx, |a, c| a.set_value(value, w, c))
+}
+fn val(f: &Field, cx: &App) -> String {
+    f.read(cx).value().to_string()
+}
+pub struct Pico {
+    tx: net::Network,
+    fields: Vec<Field>,
+    state: V,
+    room: String,
+    rows: Vec<V>,
+    version: V,
+    more: bool,
+    scroll: ScrollHandle,
+    login: bool,
+    register: bool,
+    online: bool,
+    busy: bool,
+    dirty: bool,
+    dark: bool,
+    private: bool,
+    tab: usize,
+    filter: usize,
+    panel: String,
+    toast: String,
+    until: Instant,
+    menu: String,
+    reply: V,
+    edit: V,
+    selected: HashSet<String>,
+    found: V,
+    saved: V,
+    drafts: HashMap<String, String>,
+    last: String,
+    typing: HashMap<i64, (V, Instant)>,
+    images: HashMap<String, Arc<Image>>,
+    requested: HashSet<String>,
+    badges: HashMap<String, Arc<Image>>,
+    logo: Arc<Image>,
+    qr: Option<Arc<Image>>,
+    viewer: String,
+    failed: Option<V>,
+    ack: String,
+    sequence: usize,
+}
 impl Pico {
-    pub fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
-        Self
+    pub fn new(w: &mut Window, cx: &mut C) -> Self {
+        let (tx, events) = net::start();
+        let fields: Vec<Field> = [
+            "用户名",
+            "密码 · 至少 8 位",
+            "昵称",
+            "邮箱",
+            "搜索会话",
+            "输入消息",
+            "用户名或 UID",
+            "搜索聊天记录",
+            "设置 1 小时状态",
+            "群名称",
+            "好友 UID，用逗号分隔",
+            "签名",
+            "写下共同回忆",
+            "待办用逗号分隔，倒计时填写标题",
+            "分钟",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, p)| cx.new(|cx| InputState::new(w, cx).placeholder(*p).masked(i == 1)))
+        .collect();
+        let mut prev = 0..0;
+        cx.observe(&fields[5], move |this: &mut Self, field, c| {
+            let selection = field.read(c).selected_range();
+            if prev != selection {
+                prev = selection;
+                if !this.private && this.last == val(&field, c) {
+                    this.preview(c)
+                }
+            }
+        })
+        .detach();
+        for i in [0, 1, 3, 4, 5, 6, 7, 8] {
+            cx.subscribe_in(
+                &fields[i],
+                w,
+                move |this: &mut Self, _, event: &InputEvent, w, cx| {
+                    match event {
+                        InputEvent::PressEnter { .. } => match i {
+                            0 | 1 | 3 => this.auth(cx),
+                            5 => this.send(w, cx),
+                            6 => this.find(cx),
+                            8 => this.mood(w, cx),
+                            _ => {}
+                        },
+                        InputEvent::Change if i == 5 => this.preview(cx),
+                        _ => {}
+                    }
+                    cx.notify();
+                },
+            )
+            .detach();
+        }
+        cx.spawn_in(w, async move |this, cx| {
+            while let Ok(e) = events.recv().await {
+                if this
+                    .update_in(cx, |p, w, cx| {
+                        p.event(e, w, cx);
+                        cx.notify()
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn_in(w, async move |this, cx| {
+            let mut tick = 0;
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                tick += 1;
+                if this
+                    .update_in(cx, |p, w, cx| {
+                        let old = p.typing.len();
+                        p.typing.retain(|_, (_, at)| at.elapsed().as_secs() < 6);
+                        if tick % 45 == 0 && p.login {
+                            p.sync()
+                        }
+                        if p.login && w.is_window_active() {
+                            p.read()
+                        }
+                        if !p.toast.is_empty() && Instant::now() > p.until {
+                            p.toast.clear();
+                            cx.notify()
+                        }
+                        if old != p.typing.len()
+                            || p.rows.iter().rev().take(100).any(|m| {
+                                m["widget"]["kind"] == "timer"
+                                    && n(&m["widget"]["end"]) > stamp() - 1500
+                            })
+                        {
+                            cx.notify()
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let dark = matches!(
+            w.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        Self {
+            tx,
+            fields,
+            state: V::Null,
+            room: String::new(),
+            rows: vec![],
+            version: V::Null,
+            more: false,
+            scroll: ScrollHandle::new(),
+            login: false,
+            register: false,
+            online: false,
+            busy: false,
+            dirty: false,
+            dark,
+            private: true,
+            tab: 0,
+            filter: 0,
+            panel: String::new(),
+            toast: String::new(),
+            until: Instant::now(),
+            menu: String::new(),
+            reply: V::Null,
+            edit: V::Null,
+            selected: HashSet::new(),
+            found: V::Null,
+            saved: V::Null,
+            drafts: HashMap::new(),
+            last: String::new(),
+            typing: HashMap::new(),
+            images: HashMap::new(),
+            requested: HashSet::new(),
+            badges: ["picodev", "tester", "bot"]
+                .into_iter()
+                .zip([
+                    include_bytes!(
+                        "../../Assets.xcassets/Badges/badge-picodev.imageset/picodev.svg"
+                    )
+                    .as_slice(),
+                    include_bytes!("../../Assets.xcassets/Badges/badge-tester.imageset/tester.svg")
+                        .as_slice(),
+                    include_bytes!("../../Assets.xcassets/Badges/badge-bot.imageset/bot.svg")
+                        .as_slice(),
+                ])
+                .map(|(key, data)| {
+                    (
+                        key.into(),
+                        Arc::new(Image::from_bytes(ImageFormat::Svg, data.to_vec())),
+                    )
+                })
+                .collect(),
+            logo: Arc::new(Image::from_bytes(ImageFormat::Png, super::LOGO.to_vec())),
+            qr: None,
+            viewer: String::new(),
+            failed: None,
+            ack: String::new(),
+            sequence: 0,
+        }
+    }
+    fn call(&self, op: &'static str, v: V) {
+        self.tx.send((op, v));
+    }
+    fn notice(&mut self, text: &str) {
+        self.toast = text.into();
+        self.until = Instant::now() + Duration::from_secs(4)
+    }
+    fn auth(&mut self, cx: &App) {
+        if self.login || self.busy {
+            return;
+        }
+        self.busy = true;
+        self.call(
+            if self.register { "register" } else { "login" },
+            json!({"name":val(&self.fields[0],cx).trim().trim_start_matches('@'),"password":val(&self.fields[1],cx),"nick":val(&self.fields[2],cx),"email":val(&self.fields[3],cx)}),
+        )
+    }
+    fn find(&self, cx: &App) {
+        self.call(
+            "find",
+            json!({"q":val(&self.fields[6],cx).trim().trim_start_matches('@')}),
+        )
+    }
+    fn mood(&self, w: &mut Window, cx: &mut C) {
+        self.call("mood", json!({"text":val(&self.fields[8],cx),"minutes":60}));
+        put(&self.fields[8], String::new(), w, cx)
+    }
+    fn sync(&mut self) {
+        if self.busy {
+            self.dirty = true;
+            return;
+        }
+        self.busy = true;
+        self.call("state", json!({}));
+        if !self.room.is_empty() {
+            self.history()
+        }
+    }
+    fn history(&self) {
+        self.call(
+            "history",
+            json!({"room":self.room,"since":self.version,"page":true}),
+        )
+    }
+    fn read(&mut self) {
+        if self.panel == "search" || !self.viewer.is_empty() {
+            return;
+        }
+        if let Some(m) = self.rows.last()
+            && self.ack != s(&m["_id"])
+            && self.scroll.max_offset().y + self.scroll.offset().y < px(64.)
+        {
+            self.ack = s(&m["_id"]).into();
+            self.call("ack", json!({"room":self.room,"mid":self.ack,"read":true}))
+        }
+    }
+    fn me(&self) -> &V {
+        &self.state["me"]
+    }
+    fn uid(&self) -> i64 {
+        n(&self.me()["uid"])
+    }
+    fn person(&self, id: i64) -> &V {
+        list(&self.state["people"])
+            .iter()
+            .find(|p| n(&p["uid"]) == id)
+            .unwrap_or(&V::Null)
+    }
+    fn peer(&self, r: &V) -> i64 {
+        list(&r["members"])
+            .iter()
+            .map(n)
+            .find(|id| *id != self.uid())
+            .unwrap_or_default()
+    }
+    fn current(&self) -> &V {
+        list(&self.state["rooms"])
+            .iter()
+            .find(|r| s(&r["room"]) == self.room)
+            .unwrap_or(&V::Null)
+    }
+    fn title(&self, r: &V) -> String {
+        if r["owner"].is_number() {
+            s(&r["title"]).into()
+        } else {
+            let id = self.peer(r);
+            self.me()["notes"][id.to_string()]
+                .as_str()
+                .filter(|x| !x.is_empty())
+                .unwrap_or(s(&self.person(id)["nick"]))
+                .into()
+        }
+    }
+    fn choose(&mut self, id: String, w: &mut Window, cx: &mut C) {
+        if !id.is_empty() && id == self.room {
+            return;
+        }
+        if !self.room.is_empty() {
+            self.call("typing", json!({"room":self.room,"text":""}));
+            self.drafts
+                .insert(self.room.clone(), val(&self.fields[5], cx));
+        }
+        self.viewer.clear();
+        self.room = id;
+        self.rows.clear();
+        self.images.retain(|k, _| k.starts_with("/avatar/"));
+        self.requested.retain(|k| k.starts_with("/avatar/"));
+        self.scroll = ScrollHandle::new();
+        put(&self.fields[12], String::new(), w, cx);
+        self.version = V::Null;
+        self.more = false;
+        self.menu.clear();
+        self.panel.clear();
+        self.reply = V::Null;
+        self.edit = V::Null;
+        self.selected.clear();
+        self.private = true;
+        self.typing.clear();
+        self.ack.clear();
+        self.sequence += 1;
+        self.tab = 0;
+        self.last = self.drafts.remove(&self.room).unwrap_or_default();
+        put(&self.fields[5], self.last.clone(), w, cx);
+        put(&self.fields[7], String::new(), w, cx);
+        if !self.room.is_empty() {
+            self.history();
+            w.focus(&self.fields[5].focus_handle(cx), cx)
+        }
+    }
+    fn preview(&mut self, cx: &App) {
+        if self.room.is_empty() {
+            return;
+        }
+        let text = val(&self.fields[5], cx);
+        if text.chars().count() > self.last.chars().count() + 1 {
+            self.private = true
+        }
+        self.last = text.clone();
+        let r = self.current();
+        let group = r["owner"].is_number();
+        let draft = if group && !text.is_empty() {
+            "…"
+        } else if self.private
+            || r["shared"] == false
+            || self.me()["typewriter"] == false
+            || r["pref"]["typing"] == false
+            || !self.edit.is_null()
+        {
+            ""
+        } else {
+            &text
+        };
+        let range = self.fields[5].read(cx).selected_range();
+        let utf16 = |offset| draft.get(..offset).unwrap_or(draft).encode_utf16().count();
+        let (cursor, end) = (utf16(range.start), utf16(range.end));
+        self.call(
+            "typing",
+            json!({"room":self.room,"text":draft,"cursor":cursor,"end":end}),
+        );
+    }
+    fn post(&self, mut b: V) {
+        b["room"] = json!(self.room);
+        b["clientId"] = json!(uuid::Uuid::new_v4().to_string());
+        self.call("send", b)
+    }
+    fn send(&mut self, w: &mut Window, cx: &mut C) {
+        let text = val(&self.fields[5], cx);
+        if text.trim().is_empty() || self.room.is_empty() {
+            return;
+        }
+        if self.edit.is_string() {
+            self.call(
+                "message",
+                json!({"room":self.room,"mid":self.edit,"cmd":"edit","text":text}),
+            );
+            self.edit = V::Null
+        } else {
+            let mut body = json!({"text":text});
+            if !self.reply.is_null() {
+                body["reply"] = self.reply["_id"].clone()
+            }
+            self.post(body)
+        }
+        self.reply = V::Null;
+        self.private = true;
+        self.last.clear();
+        put(&self.fields[5], String::new(), w, cx);
+        self.call("typing", json!({"room":self.room,"text":""}));
+        self.panel.clear();
+        self.menu.clear();
+    }
+    fn event(&mut self, e: Event, w: &mut Window, cx: &mut C) {
+        match e {
+            Event::Reset => {
+                super::UNREAD.store(0, std::sync::atomic::Ordering::Relaxed);
+                w.set_window_title("PicoChat");
+
+                self.choose(String::new(), w, cx);
+                self.login = false;
+                self.busy = false;
+                self.online = false;
+                self.state = V::Null;
+                self.images.clear();
+                self.requested.clear();
+                self.toast.clear();
+                self.found = V::Null;
+                self.saved = V::Null;
+                self.failed = None;
+                self.qr = None;
+                self.drafts.clear();
+                self.viewer.clear();
+                self.dirty = false;
+                self.filter = 0;
+
+                for field in &self.fields {
+                    put(field, String::new(), w, cx)
+                }
+            }
+            Event::Offline => {
+                self.online = false;
+                if self.login {
+                    self.sync()
+                }
+            }
+            Event::Live(v) => {
+                self.online = true;
+                if v["type"] == "typing" {
+                    if v["room"] == self.room {
+                        let id = n(&v["uid"]);
+                        let text = s(&v["text"]);
+                        if text.is_empty() {
+                            self.typing.remove(&id);
+                        } else {
+                            self.typing.insert(id, (v, Instant::now()));
+                        }
+                    }
+                } else if self.login {
+                    self.sync()
+                }
+            }
+            Event::Fail(op, b, error) => {
+                if matches!(op, "state" | "login" | "register") {
+                    self.busy = false
+                }
+                if op == "send" {
+                    self.failed = Some(b)
+                }
+                if op == "ack" {
+                    self.ack.clear()
+                }
+                self.notice(&error)
+            }
+            Event::Image(id, bytes) => {
+                let format = match image::guess_format(&bytes) {
+                    Ok(image::ImageFormat::Jpeg) => ImageFormat::Jpeg,
+                    Ok(image::ImageFormat::Gif) => ImageFormat::Gif,
+                    Ok(image::ImageFormat::WebP) => ImageFormat::Webp,
+                    Ok(image::ImageFormat::Png) => ImageFormat::Png,
+                    _ => return,
+                };
+                if self.login && (id.starts_with("/avatar/") || self.rows.iter().any(|m| m["file"]["key"] == id)) {
+                    self.images.insert(id, Arc::new(Image::from_bytes(format, bytes)));
+                }
+            }
+            Event::Data(op, b, v) => match op {
+                "resume" => {
+                    self.login = true;
+                    self.busy = false;
+                    put(&self.fields[1], String::new(), w, cx);
+                    self.sync()
+                }
+                "state" => {
+                    self.busy = false;
+                    self.state = v;
+
+                    let unread = list(&self.state["rooms"])
+                        .iter()
+                        .filter(|r| r["pref"]["quiet"] != true)
+                        .map(|r| n(&r["unread"]) as usize)
+                        .sum::<usize>();
+
+                    super::UNREAD.store(unread, std::sync::atomic::Ordering::Relaxed);
+
+                    w.set_window_title(&if unread > 0 { format!("PicoChat  ({unread})") } else { "PicoChat".into() });
+
+                    if self.qr.is_none() {
+                        let url = format!("{}/?friend={}", net::origin(), self.uid());
+
+                        if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
+                            let svg = code.render::<qrcode::render::svg::Color>().min_dimensions(320, 320).build();
+                            self.qr = Some(Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes())))
+                        }
+                        put(&self.fields[2], s(&self.me()["nick"]).into(), w, cx);
+                        put(&self.fields[11], s(&self.me()["bio"]).into(), w, cx);
+                    }
+                    for p in list(&self.state["people"]) {
+                        let path = s(&p["avatar"]);
+                        if !path.is_empty() && self.requested.insert(path.into()) {
+                            self.call("avatar", json!(path))
+                        }
+                    }
+                    if !self.room.is_empty() && self.current().is_null() {
+                        self.choose(String::new(), w, cx)
+                    }
+                    if self.dirty {
+                        self.dirty = false;
+                        self.sync()
+                    }
+                }
+                "history" if b["room"] == self.room => {
+                    let bottom = self.rows.is_empty() || self.scroll.max_offset().y + self.scroll.offset().y < px(64.);
+
+                    if b["before"].is_number() {
+                        if self.rows.first().map(|m| &m["time"]) != Some(&b["before"]) {
+                            return;
+                        }
+                        self.more = v["more"] == true;
+                        let mut prev = list(&v["rows"]).to_vec();
+                        prev.append(&mut self.rows);
+                        self.rows = prev;
+                    } else {
+                        if b["since"] != self.version {
+                            if v["version"] != self.version {
+                                self.history()
+                            }
+                            return;
+                        }
+                        if !v["ids"].is_array() {
+                            self.more = v["more"] == true
+                        }
+                        merge(&mut self.rows, &v);
+                        self.version = v["version"].clone();
+
+                        if bottom {
+                            self.scroll.scroll_to_bottom()
+                        }
+                    }
+                    for m in self.rows.iter().rev().take(20) {
+                        let f = &m["file"];
+                        let id = s(&f["key"]);
+                        if n(&f["size"]) <= 2097152 && s(&f["mime"]).starts_with("image/") && self.requested.insert(id.into()) {
+                            self.call("download", json!({"room":self.room,"key":id}))
+                        }
+                    }
+                }
+                "upload" => self.call("send", json!({"room":b["room"],"file":v["key"],"clientId":uuid::Uuid::new_v4().to_string()})),
+                "group" => {
+                    self.choose(s(&v["room"]).into(), w, cx);
+                    self.sync()
+                }
+                "find" => self.found = v,
+                "favorites" => self.saved = v,
+                "notice" => self.notice(s(&v)),
+                "request" => {
+                    self.found = V::Null;
+                    self.notice("好友申请已发送")
+                }
+                "history" | "ack" => {}
+                _ => {
+                    if op == "send" && b["room"] == self.room {
+                        self.scroll.scroll_to_bottom()
+                    }
+                    self.sync()
+                }
+            },
+        }
+    }
+}
+fn row() -> Div {
+    div().flex().flex_row().items_center().gap_2()
+}
+fn col() -> Div {
+    div().flex().flex_col().min_h_0().min_w_0()
+}
+fn space() -> Div {
+    div().flex_1()
+}
+fn heavy(text: impl Into<SharedString>) -> Div {
+    div()
+        .font_weight(FontWeight::SEMIBOLD)
+        .truncate()
+        .child(text.into())
+}
+#[derive(IntoElement)]
+struct Glyph {
+    name: I,
+    side: Pixels,
+    color: Option<Hsla>,
+}
+impl Glyph {
+    fn size(mut self, v: Pixels) -> Self {
+        self.side = v;
+        self
+    }
+    fn text_color(mut self, color: Rgba) -> Self {
+        self.color = Some(color.into());
+        self
+    }
+}
+impl RenderOnce for Glyph {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        // GPUI Svg skips painting when its own text color is unset.
+        svg()
+            .path(self.name.path())
+            .size(self.side)
+            .flex_shrink_0()
+            .text_color(self.color.unwrap_or(w.text_style().color))
+    }
+}
+fn icon(i: I) -> Glyph {
+    Glyph {
+        name: i,
+        side: px(19.),
+        color: None,
+    }
+}
+fn tap(
+    id: impl Into<ElementId>,
+    cx: &C,
+    f: impl Fn(&mut Pico, &mut Window, &mut C) + 'static,
+) -> Stateful<Div> {
+    row()
+        .id(id)
+        .cursor_pointer()
+        .rounded_lg()
+        .p_2()
+        .justify_center()
+        .hover(|d| d.opacity(0.76))
+        .active(|d| d.bg(rgba(0x36b39e42)))
+        .on_click(cx.listener(move |p, _, w, c| {
+            f(p, w, c);
+            c.notify()
+        }))
+}
+const TEAL: u32 = 0x087c71;
+impl Pico {
+    fn paper(&self) -> Rgba {
+        rgb(if self.dark { 0x182328 } else { 0xffffff })
+    }
+    fn ground(&self) -> Rgba {
+        rgb(if self.dark { 0x10191e } else { 0xf2f6f7 })
+    }
+    fn ink(&self) -> Rgba {
+        rgb(if self.dark { 0xe9f3f2 } else { 0x183136 })
+    }
+    fn accent(&self) -> Rgba {
+        rgb(if self.dark { 0x67dbc8 } else { TEAL })
+    }
+    fn tint(&self) -> Rgba {
+        rgb(if self.dark { 0x20443f } else { 0xd7f3ec })
+    }
+    fn note(&self, text: impl Into<SharedString>) -> Div {
+        div()
+            .text_size(px(12.))
+            .text_color(rgb(if self.dark { 0x94abae } else { 0x667f83 }))
+            .truncate()
+            .child(text.into())
+    }
+    fn avatar(&self, p: &V, size: f32) -> Div {
+        let d = row()
+            .size(px(size))
+            .flex_shrink_0()
+            .rounded_full()
+            .overflow_hidden()
+            .bg(self.tint())
+            .text_color(self.accent())
+            .justify_center()
+            .text_size(px(size * 0.41));
+        if let Some(img_data) = self.images.get(s(&p["avatar"])) {
+            d.child(
+                img(img_data.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+        } else {
+            d.child(s(&p["nick"]).chars().take(1).collect::<String>())
+        }
+    }
+    fn name(&self, p: &V) -> Div {
+        row()
+            .min_w_0()
+            .child(heavy(s(&p["nick"]).to_string()))
+            .children(list(&p["wornBadges"]).iter().filter_map(|b| {
+                self.badges
+                    .get(s(b))
+                    .map(|image| img(image.clone()).size(px(17.)))
+            }))
+    }
+    fn input(&self, i: usize) -> Div {
+        row()
+            .w_full()
+            .rounded_lg()
+            .px_2()
+            .py_1()
+            .bg(self.ground())
+            .child(
+                Input::new(&self.fields[i])
+                    .appearance(false)
+                    .bordered(false),
+            )
+    }
+    fn login_page(&self, cx: &C) -> Div {
+        let reg = self.register;
+        col().size_full().items_center().justify_center().child(
+            col()
+                .w(px(364.))
+                .gap_3()
+                .p_6()
+                .rounded_2xl()
+                .bg(self.paper())
+                .shadow_md()
+                .child(
+                    row()
+                        .mb_3()
+                        .child(img(self.logo.clone()).size(px(48.)).rounded_xl())
+                        .child(
+                            col()
+                                .child(heavy("PicoChat").text_2xl())
+                                .child(self.note(if reg {
+                                    "创建账号"
+                                } else {
+                                    "欢迎回来"
+                                })),
+                        ),
+                )
+                .child(self.input(0))
+                .child(self.input(1))
+                .when(reg, |d| d.child(self.input(2)).child(self.input(3)))
+                .child(
+                    tap("auth", cx, |p, _, c| p.auth(c))
+                        .bg(rgb(TEAL))
+                        .text_color(rgb(0xffffff))
+                        .h(px(40.))
+                        .child(if self.busy {
+                            "连接中…"
+                        } else if reg {
+                            "注册"
+                        } else {
+                            "登录"
+                        }),
+                )
+                .child(
+                    tap("register", cx, |p, _, _| p.register = !p.register)
+                        .text_color(self.accent())
+                        .child(if reg {
+                            "已有账号 · 登录"
+                        } else {
+                            "创建账号"
+                        }),
+                )
+                .child(
+                    self.note(format!(
+                        "{}  ·  v0.11  /  {}",
+                        net::origin().trim_start_matches("https://"),
+                        env!("PICO_REV")
+                    ))
+                    .text_center(),
+                ),
+        )
+    }
+    fn rail(&self, cx: &C) -> Div {
+        let mut d = col()
+            .h_full()
+            .w(px(68.))
+            .py_4()
+            .items_center()
+            .gap_3()
+            .bg(self.ground())
+            .child(img(self.logo.clone()).size(px(36.)).rounded_lg().mb_4());
+        for (i, ic) in [I::MessageCircle, I::Users, I::Settings]
+            .into_iter()
+            .enumerate()
+        {
+            d = d.child(
+                tap(("rail", i), cx, move |p, w, c| {
+                    if i != 0 && !p.room.is_empty() {
+                        p.choose(String::new(), w, c)
+                    }
+                    p.tab = i;
+                    p.panel.clear();
+                    p.sequence += 1
+                })
+                .size(px(42.))
+                .rounded_xl()
+                .when(self.tab == i, |b| {
+                    b.bg(self.tint()).text_color(self.accent())
+                })
+                .child(icon(ic)),
+            );
+        }
+        d.child(space())
+            .child(
+                tap("theme", cx, |p, w, c| {
+                    p.dark = !p.dark;
+                    Theme::change(
+                        if p.dark {
+                            ThemeMode::Dark
+                        } else {
+                            ThemeMode::Light
+                        },
+                        Some(w),
+                        c,
+                    )
+                })
+                .child(icon(if self.dark { I::Sun } else { I::Moon })),
+            )
+            .child(
+                tap("account", cx, |p, w, c| {
+                    p.choose(String::new(), w, c);
+                    p.tab = 2
+                })
+                .child(self.avatar(self.me(), 34.)),
+            )
+    }
+    fn sidebar(&self, cx: &C) -> Div {
+        let mut d = col()
+            .w(px(300.))
+            .flex_shrink_0()
+            .h_full()
+            .bg(self.paper())
+            .border_r_1()
+            .border_color(self.ground())
+            .px_3()
+            .gap_3()
+            .child(
+                row()
+                    .pt_4()
+                    .px_1()
+                    .child(heavy(["消息", "好友", "我的"][self.tab]).text_xl())
+                    .child(space())
+                    .child(self.note(if self.online {
+                        "● 在线"
+                    } else {
+                        "○ 重连中"
+                    }))
+                    .child(
+                        tap("add", cx, |p, w, c| {
+                            p.choose(String::new(), w, c);
+                            p.tab = 1;
+                            w.focus(&p.fields[6].focus_handle(c), c)
+                        })
+                        .child(icon(I::UserPlus)),
+                    ),
+            );
+        if self.tab == 2 {
+            return d
+                .child(self.avatar(self.me(), 64.))
+                .child(self.name(self.me()))
+                .child(self.note(format!("@{}  ·  {}", s(&self.me()["name"]), self.uid())))
+                .child(self.note(s(&self.me()["bio"]).to_string()))
+                .child(
+                    tap("favorites", cx, |p, _, _| {
+                        p.toggle("favorites");
+                        if !p.panel.is_empty() {
+                            p.call("favorites", json!({}))
+                        }
+                    })
+                    .child(icon(I::Star))
+                    .child(if self.panel == "favorites" {
+                        "个人资料"
+                    } else {
+                        "我的收藏"
+                    }),
+                )
+                .child(space())
+                .child(self.note(format!("PicoChat  v0.11   /   {}", env!("PICO_REV"))))
+                .child(
+                    tap("logout", cx, |p, _, _| p.call("logout", json!({})))
+                        .mb_4()
+                        .child(icon(I::LogOut))
+                        .child("退出登录"),
+                );
+        }
+        if self.tab == 1 {
+            d = d.child(
+                row()
+                    .child(space().min_w_0().child(self.input(6)))
+                    .child(tap("find", cx, |p, _, c| p.find(c)).child(icon(I::Search))),
+            );
+            if let Some(uid) = self.found["uid"].as_i64() {
+                d = d.child(
+                    row().child(self.name(&self.found)).child(space()).child(
+                        tap("request", cx, move |p, _, _| {
+                            p.call("request", json!({"uid":uid}))
+                        })
+                        .child("申请添加"),
+                    ),
+                )
+            }
+            for a in list(&self.state["requests"]) {
+                let uid = n(a);
+                d = d.child(
+                    row()
+                        .child(self.name(self.person(uid)))
+                        .child(space())
+                        .children([true, false].map(|accept| {
+                            tap(
+                                ("respond", uid as usize * 2 + accept as usize),
+                                cx,
+                                move |p, _, _| {
+                                    p.call("respond", json!({"uid":uid,"accept":accept}))
+                                },
+                            )
+                            .child(icon(if accept {
+                                I::Check
+                            } else {
+                                I::X
+                            }))
+                        })),
+                );
+            }
+        } else {
+            d =
+                d.child(self.input(4)).child(
+                    row().children(["全部", "未读", "群聊"].into_iter().enumerate().map(
+                        |(idx, t)| {
+                            tap(("filter", idx), cx, move |p, _, _| p.filter = idx)
+                                .flex_1()
+                                .text_sm()
+                                .rounded_full()
+                                .when(self.filter == idx, |d| {
+                                    d.bg(self.tint()).text_color(self.accent())
+                                })
+                                .child(t)
+                        },
+                    )),
+                );
+        }
+        let mut rooms = col().id("rooms").flex_1().overflow_y_scroll().gap_1();
+        let q = val(&self.fields[4], cx).to_lowercase();
+        for (i, r) in list(&self.state["rooms"]).iter().enumerate() {
+            let group = r["owner"].is_number();
+            let unread = n(&r["unread"]);
+            let title = self.title(r);
+            let id = s(&r["room"]).to_string();
+            let active = self.room == id;
+            if self.tab == 1 && group
+                || self.tab == 0
+                    && (r["pref"]["hidden"] == true
+                        || self.filter == 1 && unread == 0 && !active
+                        || self.filter == 2 && !group
+                        || !format!("{} {}", title, s(&r["last"]))
+                            .to_lowercase()
+                            .contains(&q))
+            {
+                continue;
+            }
+            let person = self.person(self.peer(r));
+            let avatar = if group {
+                row()
+                    .size(px(43.))
+                    .rounded_full()
+                    .bg(self.ground())
+                    .justify_center()
+                    .child(icon(I::Users))
+            } else {
+                self.avatar(person, 43.)
+            };
+            let sub = if self.tab == 1 {
+                format!("@{} · {}", s(&person["name"]), self.peer(r))
+            } else {
+                s(&r["last"]).lines().next().unwrap_or_default().into()
+            };
+            let item = tap(("room", i), cx, move |p, w, c| p.choose(id.clone(), w, c))
+                .flex_shrink_0()
+                .gap_3()
+                .rounded_xl()
+                .h(px(70.))
+                .when(active, |d| d.bg(self.tint()))
+                .child(avatar)
+                .child(
+                    col()
+                        .flex_1()
+                        .gap_1()
+                        .child(
+                            row()
+                                .child(heavy(title))
+                                .child(space())
+                                .when(r["pref"]["pin"] == true, |d| {
+                                    d.child(icon(I::Pin).size(px(12.)))
+                                })
+                                .child(self.note(clock(n(&r["time"])))),
+                        )
+                        .child(row().child(self.note(sub).flex_1()).when(unread > 0, |d| {
+                            d.child(
+                                div()
+                                    .bg(rgb(TEAL))
+                                    .text_color(rgb(0xffffff))
+                                    .px_1()
+                                    .rounded_full()
+                                    .text_xs()
+                                    .child(unread.to_string()),
+                            )
+                        })),
+                );
+            rooms = rooms.child(item);
+        }
+        d.child(rooms)
     }
 }
 impl Render for Pico {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, _: &mut Window, cx: &mut C) -> impl IntoElement {
+        let base = col()
             .size_full()
-            .flex()
-            .justify_center()
-            .items_center()
-            .child(
-                img(std::sync::Arc::new(Image::from_bytes(
-                    ImageFormat::Png,
-                    super::LOGO.to_vec(),
-                )))
-                .size(px(72.)),
+            .bg(self.ground())
+            .text_color(self.ink())
+            .text_size(px(15.))
+            .relative();
+        let body = if !self.login {
+            self.login_page(cx)
+        } else {
+            row()
+                .gap_0()
+                .size_full()
+                .child(self.rail(cx))
+                .child(self.sidebar(cx))
+                .child(self.main_view(cx))
+        };
+        base.child(body).when(!self.toast.is_empty(), |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top_3()
+                    .right_3()
+                    .rounded_lg()
+                    .bg(rgb(TEAL))
+                    .text_color(rgb(0xffffff))
+                    .p_3()
+                    .child(self.toast.clone()),
             )
-            .child("PicoChat")
+        })
+    }
+}
+fn motion() -> Animation {
+    Animation::new(Duration::from_millis(360)).with_easing(spring)
+}
+impl Pico {
+    fn message(&self, cmd: &str, id: &str, e: &str) {
+        self.call(
+            "message",
+            json!({"room":self.room,"mid":id,"cmd":cmd,"emoji":e}),
+        )
+    }
+    fn toggle(&mut self, panel: &str) {
+        self.panel = if self.panel == panel {
+            String::new()
+        } else {
+            panel.into()
+        };
+        self.menu.clear()
+    }
+    fn upload(&self, cx: &C) {
+        let future = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("发送文件".into()),
+        });
+        let room = self.room.clone();
+        let tx = self.tx.clone();
+        cx.spawn(async move |_, _| {
+            if let Ok(Ok(Some(paths))) = future.await
+                && let Some(path) = paths.first()
+            {
+                let _ = tx.send(("upload", json!({"room":room,"path":path}))).await;
+            }
+        })
+        .detach();
+    }
+    fn save(&self, f: &V, cx: &C) {
+        let future = cx.prompt_for_new_path(
+            &std::env::home_dir().unwrap_or_default(),
+            Some(s(&f["name"])),
+        );
+        let room = self.room.clone();
+        let key = f["key"].clone();
+        let tx = self.tx.clone();
+        cx.spawn(async move |_, _| {
+            if let Ok(Ok(Some(path))) = future.await {
+                let _ = tx
+                    .send(("save", json!({"room":room,"key":key,"path":path})))
+                    .await;
+            }
+        })
+        .detach();
+    }
+    fn card(&self, m: &V, i: usize, cx: &C) -> Div {
+        let a = &m["widget"];
+        let id = s(&m["_id"]).to_string();
+        let title = s(&a["title"]).to_string();
+        let d = col()
+            .gap_2()
+            .w(px(250.))
+            .p_3()
+            .rounded_xl()
+            .bg(self.paper())
+            .border_1()
+            .border_color(self.tint());
+        match s(&a["kind"]) {
+            "todo" => {
+                let done = list(&a["done"]);
+                let items = list(&a["items"]);
+                d.child(
+                    row()
+                        .child(icon(I::ListChecks))
+                        .child(heavy("共享待办"))
+                        .child(space())
+                        .child(self.note(format!("{} / {}", done.len(), items.len()))),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(self.ground())
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(rgb(TEAL))
+                                .w(relative(done.len() as f32 / items.len().max(1) as f32)),
+                        ),
+                )
+                .children(items.iter().enumerate().map(|(k, item)| {
+                    let mid = id.clone();
+                    let checked = done.contains(&json!(k));
+                    tap(("todo", i * 32 + k), cx, move |p, _, _| {
+                        p.call(
+                            "widget",
+                            json!({"room":p.room,"mid":mid,"index":k,"done":!checked}),
+                        )
+                    })
+                    .justify_start()
+                    .p_1()
+                    .child(
+                        row()
+                            .size(px(16.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(self.accent())
+                            .when(checked, |d| {
+                                d.bg(rgb(TEAL))
+                                    .child(icon(I::Check).size(px(13.)).text_color(rgb(0xffffff)))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .when(checked, |d| d.line_through().opacity(0.55))
+                            .child(s(item).to_string()),
+                    )
+                }))
+            }
+            "timer" => {
+                let seconds = ((n(&a["end"]) - stamp() + 999) / 1000).max(0);
+                d.child(row().child(icon(I::Timer)).child(heavy(title)))
+                    .child(
+                        heavy(if seconds > 0 {
+                            format!(
+                                "{:02}:{:02}:{:02}",
+                                seconds / 3600,
+                                seconds / 60 % 60,
+                                seconds % 60
+                            )
+                        } else {
+                            "已结束".into()
+                        })
+                        .text_2xl()
+                        .text_color(self.accent()),
+                    )
+                    .child(self.note(clock(n(&a["end"]))))
+            }
+            "contact" => {
+                let uid = n(&a["uid"]);
+                d.child(self.note("好友名片")).child(
+                    tap(("contact", i), cx, move |p, w, c| {
+                        p.choose(String::new(), w, c);
+                        p.tab = 1;
+                        put(&p.fields[6], uid.to_string(), w, c);
+                        p.call("find", json!({"q":uid.to_string()}))
+                    })
+                    .justify_start()
+                    .child(self.avatar(self.person(uid), 38.))
+                    .child(col().child(heavy(title)).child(self.note(uid.to_string()))),
+                )
+            }
+            _ => d
+                .child(heavy(s(&m["text"]).to_string()))
+                .child(self.note(s(&a["value"]).to_string())),
+        }
+    }
+    fn actions(&self, m: &V, i: usize, cx: &C) -> Div {
+        let mut d = col()
+            .gap_1()
+            .p_1()
+            .rounded_xl()
+            .bg(self.paper())
+            .shadow_sm();
+        let mid = s(&m["_id"]).to_string();
+        d = d.child(
+            row().gap_0().children(
+                ["👍", "❤️", "😂", "🥺", "🎉", "😮"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(k, e)| {
+                        let id = mid.clone();
+                        tap(("emoji", i * 8 + k), cx, move |p, _, _| {
+                            p.message("react", &id, e);
+                            p.menu.clear()
+                        })
+                        .child(e)
+                    }),
+            ),
+        );
+        let mut ops = row().gap_0().text_xs();
+        for (k, (label, cmd)) in [
+            ("复制", "copy"),
+            ("引用", "reply"),
+            ("收藏", "star"),
+            ("多选", "select"),
+            ("编辑", "edit"),
+            ("撤回", "recall"),
+            ("删除", "delete"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if (cmd == "edit" || cmd == "recall") && n(&m["from"]) != self.uid()
+                || cmd == "edit" && (!m["widget"].is_null() || !m["file"].is_null())
+            {
+                continue;
+            }
+            let msg = m.clone();
+            let id = mid.clone();
+            ops = ops.child(
+                tap(("action", i * 10 + k), cx, move |p, w, c| {
+                    match cmd {
+                        "copy" => {
+                            c.write_to_clipboard(ClipboardItem::new_string(s(&msg["text"]).into()))
+                        }
+                        "select" => {
+                            p.selected.insert(id.clone());
+                        }
+                        "reply" => {
+                            p.reply = msg.clone();
+                            p.edit = V::Null;
+                            w.focus(&p.fields[5].focus_handle(c), c)
+                        }
+                        "edit" => {
+                            p.private = true;
+                            p.edit = json!(id);
+                            p.reply = V::Null;
+                            put(&p.fields[5], s(&msg["text"]).into(), w, c);
+                            w.focus(&p.fields[5].focus_handle(c), c)
+                        }
+                        _ => p.message(cmd, &id, ""),
+                    }
+                    p.menu.clear()
+                })
+                .px_1()
+                .child(if cmd == "star" && m["star"] == true {
+                    "取消收藏"
+                } else {
+                    label
+                }),
+            );
+        }
+        d.child(ops)
+    }
+    fn bubble(&self, m: &V, i: usize, cx: &C) -> Div {
+        let id = s(&m["_id"]).to_string();
+        let from = n(&m["from"]);
+        let mine = from == self.uid();
+        let f = &m["file"];
+        if m["recalled"] == true || m["pat"].is_number() {
+            return row()
+                .w_full()
+                .justify_center()
+                .child(self.note(if m["recalled"] == true {
+                    format!("{} 撤回了一条消息", s(&self.person(from)["nick"]))
+                } else {
+                    s(&m["text"]).into()
+                }));
+        }
+        let mut d = col()
+            .gap_1()
+            .when(mine, |d| d.items_end())
+            .when(!mine, |d| d.items_start());
+        if !mine && self.current()["owner"].is_number() {
+            d = d.child(self.name(self.person(from)).text_xs())
+        }
+        if m["reply"].is_string() {
+            let reply = self
+                .rows
+                .iter()
+                .find(|r| r["_id"] == m["reply"])
+                .map(|r| s(&r["text"]))
+                .unwrap_or("引用消息");
+            d = d.child(self.note(format!("↳ {}", reply.chars().take(34).collect::<String>())))
+        }
+        let content = if m["widget"].is_object() {
+            self.card(m, i, cx)
+        } else if f.is_object() {
+            let key = s(&f["key"]).to_string();
+            let file = f.clone();
+            let mut media = col().max_w(px(270.));
+            if let Some(pic) = self.images.get(&key) {
+                media = media.child(
+                    tap(("photo", i), cx, move |p, _, _| p.viewer = key.clone())
+                        .p_0()
+                        .child(
+                            img(pic.clone())
+                                .w(px(224.))
+                                .h(px(170.))
+                                .rounded_lg()
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                )
+            } else if s(&f["mime"]).starts_with("image/") {
+                media = media.child(
+                    tap(("fetch", i), cx, move |p, _, _| {
+                        p.call("download", json!({"room":p.room,"key":key}))
+                    })
+                    .child(icon(I::Eye))
+                    .child("查看图片"),
+                );
+            }
+            media.child(
+                tap(("download", i), cx, move |p, _, c| p.save(&file, c))
+                    .child(icon(I::Download))
+                    .child(self.note(s(&f["name"]).to_string())),
+            )
+        } else {
+            let key = id.clone();
+            let text = s(&m["text"]).to_string();
+            let mut b = col()
+                .rounded_xl()
+                .bg(if mine { self.tint() } else { self.paper() })
+                .px_3()
+                .py_2()
+                .max_w(px(395.))
+                .child(
+                    div()
+                        .id(("text", i))
+                        .on_click(cx.listener(move |p, ev: &ClickEvent, _, c| {
+                            if ev.click_count() == 2 {
+                                p.message("react", &key, "👍");
+                                c.notify()
+                            }
+                        }))
+                        .child(text),
+                );
+            for (j, l) in list(&m["links"]).iter().enumerate() {
+                let url = s(&l["url"]).to_string();
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    b = b.child(
+                        tap(("link", i * 10 + j), cx, move |_, _, c| c.open_url(&url))
+                            .text_color(self.accent())
+                            .child(icon(I::Link))
+                            .child(s(&l["host"]).to_string()),
+                    )
+                }
+            }
+            b
+        };
+        let key = id.clone();
+        let mut line = row()
+            .gap_1()
+            .when(mine, |a| a.flex_row_reverse())
+            .child(content)
+            .child(
+                tap(("more", i), cx, move |p, _, _| {
+                    p.menu = if p.menu == key {
+                        String::new()
+                    } else {
+                        key.clone()
+                    };
+                    p.panel.clear()
+                })
+                .p_1()
+                .opacity(0.55)
+                .child(icon(I::Ellipsis).size(px(15.))),
+            );
+        if !self.selected.is_empty() {
+            let key = id.clone();
+            line = line.child(
+                tap(("select", i), cx, move |p, _, _| {
+                    if !p.selected.remove(&key) && p.selected.len() < 50 {
+                        p.selected.insert(key.clone());
+                    }
+                })
+                .child(if self.selected.contains(&id) {
+                    "◉"
+                } else {
+                    "○"
+                }),
+            )
+        }
+        d = d.child(line);
+        let mut meta = row().gap_1().flex_wrap().max_w(px(320.));
+        if m["star"] == true {
+            meta = meta.child(icon(I::Star).size(px(13.)).text_color(self.accent()))
+        }
+        for (k, (emoji, (total, own))) in reactions(m, self.uid()).into_iter().enumerate() {
+            let mid = id.clone();
+            let label = format!("{emoji} {total}");
+            meta = meta.child(
+                tap(("reaction", i * 128 + k), cx, move |p, _, _| {
+                    p.message("react", &mid, &emoji)
+                })
+                .px_2()
+                .py_1()
+                .rounded_full()
+                .text_xs()
+                .bg(if own { self.tint() } else { self.paper() })
+                .child(label),
+            )
+        }
+        if mine {
+            let r = self.current();
+            let seen = list(&r["members"])
+                .iter()
+                .map(n)
+                .any(|u| u != self.uid() && n(&r["read"][u.to_string()]) >= n(&m["time"]));
+            meta = meta.child(self.note(if seen { "✓✓" } else { "✓" }))
+        }
+        d = d.child(meta);
+        if self.menu == id {
+            d = d.child(
+                self.actions(m, i, cx)
+                    .with_animation(("actions", i), motion(), |a, t| {
+                        a.relative().top(px((1. - t) * 7.)).opacity(t.min(1.))
+                    }),
+            )
+        }
+        row()
+            .w_full()
+            .items_start()
+            .when(mine, |r| r.justify_end())
+            .when(!mine, |r| {
+                r.child(
+                    row()
+                        .id(("pat", i))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |p, ev: &ClickEvent, _, c| {
+                            if ev.click_count() == 2 {
+                                p.post(json!({"pat":from}))
+                            } else {
+                                p.notice("双击头像拍一拍")
+                            }
+                            c.notify()
+                        }))
+                        .child(self.avatar(self.person(from), 32.)),
+                )
+            })
+            .child(d)
+    }
+}
+impl Pico {
+    fn profile(&self, cx: &C) -> Div {
+        let me = self.me();
+        let uid = self.uid();
+        let mut badges = row();
+        for (i, b) in list(&me["ownedBadges"]).iter().enumerate() {
+            let mut worn = list(&me["wornBadges"]).to_vec();
+            let active = worn.contains(b);
+            if active {
+                worn.retain(|v| v != b)
+            } else {
+                worn.push(b.clone())
+            }
+            badges = badges.child(
+                tap(("badge", i), cx, move |p, _, _| {
+                    p.call("wearBadges", json!({"badges":worn}))
+                })
+                .when(active, |d| d.bg(self.tint()).text_color(self.accent()))
+                .child(match s(b) {
+                    "picodev" => "PicoDev",
+                    "tester" => "Tester",
+                    _ => "Bot",
+                }),
+            );
+        }
+        col()
+            .w(px(370.))
+            .gap_3()
+            .p_5()
+            .rounded_2xl()
+            .bg(self.paper())
+            .items_center()
+            .when_some(self.qr.clone(), |d, img_data| d.child(img(img_data).size(px(154.)).rounded_lg()))
+            .child(
+                tap("qr", cx, move |p, _, c| {
+                    c.write_to_clipboard(ClipboardItem::new_string(format!("{}/?friend={uid}", net::origin())));
+                    p.notice("好友链接已复制")
+                })
+                .child(icon(I::QrCode))
+                .child("复制好友链接"),
+            )
+            .child(badges)
+            .child(
+                tap("global-type", cx, |p, _, _| p.call("typewriter", json!({"enabled":p.me()["typewriter"]==false})))
+                    .child(icon(if me["typewriter"] == false { I::EyeOff } else { I::Eye }))
+                    .child(if me["typewriter"] == false { "打字机已关闭" } else { "允许打字机" }),
+            )
+            .child(self.input(2))
+            .child(self.input(11))
+            .child(
+                row()
+                    .child(
+                        tap("save", cx, |p, _, c| {
+                            p.call("profile", json!({"nick":val(&p.fields[2],c),"bio":val(&p.fields[11],c),"invisible":p.me()["invisible"]}))
+                        })
+                        .bg(self.tint())
+                        .child("保存资料"),
+                    )
+                    .child(
+                        tap("invisible", cx, |p, _, _| {
+                            p.call("profile", json!({"nick":p.me()["nick"],"bio":p.me()["bio"],"invisible":p.me()["invisible"]!=true}))
+                        })
+                        .child(if me["invisible"] == true { "取消隐身" } else { "隐身" }),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .child(space().min_w_0().child(self.input(8)))
+                    .child(tap("mood", cx, |p, w, c| p.mood(w, c)).child(icon(I::Check))),
+            )
+            .child(self.note(s(&me["mood"]).to_string()))
+    }
+    fn controls(&self, cx: &C) -> Div {
+        let mut d = col().bg(self.paper()).rounded_xl().mx_3().p_3().gap_2();
+        let r = self.current();
+        match self.panel.as_str() {
+            "search" => {
+                d = d
+                    .child(self.input(7))
+                    .child(self.note("搜索已加载消息 · 可上滑载入更早记录"))
+            }
+            "info" => {
+                let mut pref = row();
+                for (k, label) in [("pin", "置顶"), ("quiet", "免打扰"), ("typing", "打字机")]
+                {
+                    if k == "typing" && r["owner"].is_number() {
+                        continue;
+                    }
+                    let on = if k == "typing" {
+                        r["pref"][k] != false
+                    } else {
+                        r["pref"][k] == true
+                    };
+                    pref = pref.child(
+                        tap(k, cx, move |p, _, _| {
+                            p.call("pref", json!({"room":p.room,(k):!on}))
+                        })
+                        .when(on, |a| a.bg(self.tint()))
+                        .child(label),
+                    );
+                }
+                d = d.child(pref);
+                if r["owner"].is_number() {
+                    d = d.child(
+                        self.note(
+                            list(&r["members"])
+                                .iter()
+                                .map(|u| s(&self.person(n(u))["nick"]))
+                                .collect::<Vec<_>>()
+                                .join("  ·  "),
+                        ),
+                    )
+                } else {
+                    let peer = self.peer(r);
+                    let person = self.person(peer);
+                    d = d.child(
+                        row()
+                            .child(self.avatar(person, 36.))
+                            .child(self.name(person))
+                            .child(self.note(format!(
+                                "@{} · {} · 联系 {} 天",
+                                s(&person["name"]),
+                                peer,
+                                n(&r["days"])
+                            )))
+                            .child(space())
+                            .child(
+                                tap("pat", cx, move |p, _, _| p.post(json!({"pat":peer})))
+                                    .child("拍一拍"),
+                            ),
+                    );
+                    for uid in [peer, self.uid()] {
+                        if let Some(t) = r["memories"][uid.to_string()].as_str() {
+                            d = d
+                                .child(self.note(format!("{} · {t}", s(&self.person(uid)["nick"]))))
+                        }
+                    }
+                    d = d.child(
+                        row().child(space().child(self.input(12))).child(
+                            tap("space", cx, |p, w, c| {
+                                p.call("space", json!({"room":p.room,"text":val(&p.fields[12],c)}));
+                                put(&p.fields[12], String::new(), w, c)
+                            })
+                            .child("更新空间"),
+                        ),
+                    )
+                }
+            }
+            "emoji" => {
+                d = d.child(
+                    row().flex_wrap().gap_1().children(
+                        [
+                            "😀", "😂", "🥺", "🥰", "😎", "😭", "😮", "👍", "❤️", "🎉", "✨", "🤝",
+                            "👋", "🤔", "🐋", "🌿",
+                        ]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, e)| {
+                            tap(("insert", i), cx, move |p, w, c| {
+                                let mut text = val(&p.fields[5], c);
+                                let range = p.fields[5].read(c).selected_range();
+                                if text.get(range.clone()).is_some() {
+                                    text.replace_range(range, e);
+                                    put(&p.fields[5], text, w, c);
+                                    w.focus(&p.fields[5].focus_handle(c), c)
+                                }
+                            })
+                            .child(*e)
+                        }),
+                    ),
+                );
+            }
+            "plus" => {
+                d = d
+                    .child(
+                        row()
+                            .child(
+                                tap("file", cx, |p, _, c| {
+                                    p.upload(c);
+                                    p.panel.clear()
+                                })
+                                .child(icon(I::Paperclip))
+                                .child("文件"),
+                            )
+                            .child(
+                                tap("card", cx, |p, _, _| {
+                                    p.post(json!({"widget":{"kind":"contact","uid":p.uid()}}));
+                                    p.panel.clear()
+                                })
+                                .child(icon(I::QrCode))
+                                .child("我的名片"),
+                            ),
+                    )
+                    .child(self.input(13))
+                    .child(
+                        row()
+                            .child(
+                                tap("task", cx, |p, w, c| {
+                                    let text = val(&p.fields[13], c);
+                                    let items = text.split([',', '，']).map(str::trim).filter(|x| !x.is_empty()).collect::<Vec<_>>();
+                                    if items.is_empty() {
+                                        p.notice("请输入待办事项");
+                                        return;
+                                    }
+                                    p.post(json!({"widget":{"kind":"todo","items":items}}));
+                                    put(&p.fields[13], String::new(), w, c);
+                                    p.panel.clear()
+                                })
+                                .child(icon(I::ListChecks))
+                                .child("发送待办"),
+                            )
+                            .child(space().min_w_0().child(self.input(14)))
+                            .child(
+                                tap("timer", cx, |p, w, c| {
+                                    let text = val(&p.fields[13], c);
+                                    let min = val(&p.fields[14], c).parse::<i64>().unwrap_or_default();
+                                    if !(1..=5256000).contains(&min) || text.trim().is_empty() {
+                                        p.notice("填写标题和分钟数");
+                                        return;
+                                    }
+                                    p.post(json!({"widget":{"kind":"timer","title":text,"end":stamp()+min*60000}}));
+                                    put(&p.fields[13], String::new(), w, c);
+                                    p.panel.clear()
+                                })
+                                .child(icon(I::Timer))
+                                .child("倒计时"),
+                            ),
+                    );
+            }
+            _ => {}
+        }
+        d
+    }
+    fn main_view(&self, cx: &C) -> Div {
+        let d = col().flex_1().h_full().overflow_hidden();
+        if !self.viewer.is_empty()
+            && let Some(pic) = self.images.get(&self.viewer)
+        {
+            return d.child(
+                tap("viewer", cx, |p, _, _| p.viewer.clear())
+                    .size_full()
+                    .bg(rgb(0x101818))
+                    .child(img(pic.clone()).size_full().object_fit(ObjectFit::Contain)),
+            );
+        }
+        if self.tab == 2 && self.panel == "favorites" {
+            let mut items = col().id("saved").overflow_y_scroll().gap_2().p_4();
+            for (i, m) in list(&self.saved["rows"]).iter().enumerate() {
+                let room = s(&m["room"]).to_string();
+                items = items.child(
+                    tap(("saved", i), cx, move |p, w, c| {
+                        p.choose(room.clone(), w, c)
+                    })
+                    .bg(self.paper())
+                    .p_3()
+                    .justify_start()
+                    .child(
+                        col()
+                            .child(self.note(clock(n(&m["time"]))))
+                            .child(s(&m["text"]).to_string()),
+                    ),
+                )
+            }
+            return d.child(heavy("我的收藏").p_4()).child(items);
+        }
+        if self.tab == 2 {
+            return d.items_center().child(
+                col()
+                    .id("profile")
+                    .overflow_y_scroll()
+                    .h_full()
+                    .py_5()
+                    .child(self.profile(cx).flex_shrink_0()),
+            );
+        }
+        if self.tab == 1 {
+            return d.items_center().justify_center().child(
+                col()
+                    .w(px(338.))
+                    .p_5()
+                    .rounded_2xl()
+                    .bg(self.paper())
+                    .gap_3()
+                    .child(heavy("新建群聊").text_lg())
+                    .child(self.input(9))
+                    .child(self.input(10))
+                    .child(
+                        tap("group", cx, |p, w, c| {
+                            let ids = val(&p.fields[10], c)
+                                .split([',', '，'])
+                                .filter_map(|s| s.trim().parse::<i64>().ok())
+                                .collect::<Vec<_>>();
+                            p.call("group", json!({"title":val(&p.fields[9],c),"members":ids}));
+                            p.tab = 0;
+                            put(&p.fields[10], String::new(), w, c)
+                        })
+                        .bg(self.tint())
+                        .child("创建群聊"),
+                    ),
+            );
+        }
+        if self.room.is_empty() {
+            return d
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(img(self.logo.clone()).size(px(62.)).rounded_xl())
+                .child(heavy("PicoChat").text_2xl())
+                .child(self.note(format!("v0.11  /  {}", env!("PICO_REV"))))
+                .child(tap("sync", cx, |p, _, _| p.sync()).child("刷新会话"));
+        }
+        let r = self.current();
+        let peer = self.person(self.peer(r));
+        let status = if r["owner"].is_number() {
+            format!("{} 人", list(&r["members"]).len())
+        } else {
+            format!("{}  {}", s(&peer["status"]), s(&peer["mood"]))
+        };
+        let head = row()
+            .bg(self.paper())
+            .px_4()
+            .h(px(68.))
+            .flex_shrink_0()
+            .when(r["owner"].is_null(), |a| a.child(self.avatar(peer, 38.)))
+            .child(
+                col()
+                    .child(heavy(self.title(r)).text_lg())
+                    .child(self.note(status)),
+            )
+            .child(space())
+            .child(
+                tap("search", cx, |p, w, c| {
+                    p.toggle("search");
+                    w.focus(&p.fields[7].focus_handle(c), c)
+                })
+                .child(icon(I::Search)),
+            )
+            .child(tap("info", cx, |p, _, _| p.toggle("info")).child(icon(I::PanelRight)));
+        let q = if self.panel == "search" {
+            val(&self.fields[7], cx).to_lowercase()
+        } else {
+            String::new()
+        };
+        let mut log = col()
+            .id(("history", self.sequence))
+            .track_scroll(&self.scroll)
+            .overflow_y_scroll()
+            .flex_1()
+            .px_4()
+            .py_3()
+            .gap_2();
+        if self.more {
+            log = log.child(
+                tap("earlier", cx, |p, _, _| {
+                    p.call(
+                        "history",
+                        json!({"room":p.room,"page":true,"before":p.rows[0]["time"]}),
+                    )
+                })
+                .child(self.note("更早消息")),
+            )
+        }
+        let mut time = 0;
+        for (i, m) in self.rows.iter().enumerate() {
+            if !s(&m["text"]).to_lowercase().contains(&q) {
+                continue;
+            }
+            if n(&m["time"]) - time > 300000 {
+                log = log.child(
+                    self.note(clock(n(&m["time"])))
+                        .text_center()
+                        .flex_shrink_0(),
+                )
+            }
+            time = n(&m["time"]);
+            log = log.child(self.bubble(m, i, cx).flex_shrink_0())
+        }
+        let mut footer = col().gap_2().flex_shrink_0().p_3();
+        if !self.typing.is_empty() {
+            let mut live = row().w_full();
+            for (uid, (draft, _)) in self.typing.iter().take(3) {
+                live = live
+                    .child(self.avatar(self.person(*uid), 23.))
+                    .child(div().flex_1().truncate().child(preview_text(draft)))
+            }
+            footer = footer.child(live)
+        }
+        if !self.selected.is_empty() {
+            let mut a = row().child(heavy(format!("已选 {}", self.selected.len())));
+            for (cmd, label) in [("star", "收藏"), ("delete", "删除"), ("cancel", "取消")] {
+                a = a.child(
+                    tap(cmd, cx, move |p, _, _| {
+                        if cmd != "cancel" {
+                            p.call("batch", json!({"room":p.room,"cmd":cmd,"ids":p.selected}))
+                        }
+                        p.selected.clear()
+                    })
+                    .child(label),
+                )
+            }
+            footer = footer.child(a)
+        }
+        if self.failed.as_ref().is_some_and(|b| b["room"] == self.room) {
+            footer = footer.child(
+                tap("retry", cx, |p, _, _| {
+                    if let Some(b) = p.failed.take() {
+                        p.call("send", b)
+                    }
+                })
+                .child("发送失败 · 重试"),
+            )
+        }
+        if self.reply.is_object() || self.edit.is_string() {
+            footer = footer.child(
+                row()
+                    .child(self.note(if self.edit.is_string() {
+                        "编辑消息".into()
+                    } else {
+                        format!("引用 · {}", s(&self.reply["text"]))
+                    }))
+                    .child(
+                        tap("cancel-edit", cx, |p, _, _| {
+                            p.reply = V::Null;
+                            p.edit = V::Null
+                        })
+                        .child(icon(I::X)),
+                    ),
+            )
+        }
+        footer = footer.child(
+            row()
+                .bg(self.paper())
+                .rounded_2xl()
+                .p_2()
+                .child(
+                    tap("plus", cx, |p, _, _| p.toggle("plus"))
+                        .child(icon(if self.panel == "plus" { I::X } else { I::Plus })),
+                )
+                .child(
+                    space().min_w_0().child(
+                        Input::new(&self.fields[5])
+                            .on_paste({
+                                let this = cx.weak_entity();
+                                move |_, _, cx| {
+                                    let _ = this.update(cx, |p, c| {
+                                        p.private = true;
+                                        p.preview(c);
+                                        c.notify()
+                                    });
+                                    false
+                                }
+                            })
+                            .appearance(false)
+                            .bordered(false),
+                    ),
+                )
+                .child(tap("emojis", cx, |p, _, _| p.toggle("emoji")).child(icon(I::Heart)))
+                .when(r["owner"].is_null() && r["shared"] != false, |d| {
+                    d.child(
+                        tap("privacy", cx, |p, _, c| {
+                            p.private = !p.private;
+                            p.preview(c);
+                            p.notice(if p.private {
+                                "隐私输入"
+                            } else {
+                                "实时输入已开启，对方可见"
+                            })
+                        })
+                        .text_color(self.accent())
+                        .child(icon(if self.private {
+                            I::EyeOff
+                        } else {
+                            I::Eye
+                        })),
+                    )
+                })
+                .child(
+                    tap("send", cx, |p, w, c| p.send(w, c))
+                        .bg(rgb(TEAL))
+                        .text_color(rgb(0xffffff))
+                        .rounded_full()
+                        .child(icon(I::ArrowUp)),
+                ),
+        );
+        d.child(head)
+            .child(
+                log.with_animation(("switch", self.sequence), motion(), |d, t| {
+                    d.relative()
+                        .left(px((1. - t) * 13.))
+                        .opacity((0.5 + t * 0.5).min(1.))
+                }),
+            )
+            .when(!self.panel.is_empty(), |d| {
+                d.child(self.controls(cx).with_animation(
+                    ("panel", self.sequence),
+                    motion(),
+                    |d, t| d.relative().top(px((1. - t) * 12.)),
+                ))
+            })
+            .child(footer)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{I, json, merge, reactions, spring, utf16_byte};
+    #[test]
+    fn icon_bundle() {
+        let assets = gpui_kit_assets::AllAssets;
+        for i in [
+            I::MessageCircle,
+            I::Settings,
+            I::Users,
+            I::Search,
+            I::PanelRight,
+            I::ArrowUp,
+            I::UserPlus,
+            I::EyeOff,
+            I::Ellipsis,
+            I::Heart,
+            I::Check,
+            I::Timer,
+            I::ListChecks,
+            I::QrCode,
+        ] {
+            let path = i.path();
+            let bytes = gpui::AssetSource::load(&assets, &path).unwrap().unwrap();
+            assert!(bytes.windows(4).any(|x| x == b"<svg"), "{path}");
+        }
+    }
+    #[test]
+    fn incremental_history() {
+        let mut rows = vec![json!({"_id":"1","time":1}), json!({"_id":"2","time":2})];
+        let patch = json!({"ids":["1","2","3"],"rows":[{"_id":"3","time":3},{"_id":"1","time":1,"text":"edited"}]});
+        merge(&mut rows, &patch);
+        merge(&mut rows, &patch);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["text"], "edited");
+        assert_eq!(rows[1]["_id"], "3");
+    }
+    #[test]
+    fn multiple_reactions() {
+        let counts = reactions(
+            &json!({"reactions":{"1":"🥺","2":"🥺"},"extraReactions":{"2":["❤️"]}}),
+            1,
+        );
+        assert_eq!(counts["🥺"], (2, true));
+        assert_eq!(counts["❤️"], (1, false));
+    }
+    #[test]
+    fn cursor_is_utf16() {
+        assert_eq!(utf16_byte("中🐋文", 3), 7);
+        assert_eq!(utf16_byte("中🐋文", 2), 3);
+        assert_eq!(utf16_byte("中🐋文", 200), 10);
+    }
+    #[test]
+    fn transition_settles() {
+        assert_eq!(spring(0.), 0.);
+        assert_eq!(spring(1.), 1.);
+        assert!(spring(0.35) > 1.);
     }
 }

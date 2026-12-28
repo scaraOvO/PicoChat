@@ -6,6 +6,12 @@ PicoChat 是一款支持 Web、Android、iOS、macOS 和 Windows 的即时通讯
 - **群聊**只显示正在输入的成员头像，最多叠放三个。群主和管理员可按权限管理成员。
 - **账号与记录**支持数字 UID、好友审批、头像、签名、徽章和带签名的 JSON 聊天备份。
 
+## 原生桌面预览版
+
+[打开 Rust + GPUI 工程和构建说明](desktop/README.md) · [下载 v0.11](https://github.com/scaraOvO/PicoChat/releases/tag/v0.11)
+
+macOS Apple Silicon 和 Windows x64 共用原生桌面代码，支持深浅色、聊天、消息操作、名片和互动卡片。Windows 提供托盘菜单。旧版桌面工程仍保留。
+
 ## 网页、iOS 与 Android 聊天操作
 
 - 点开聊天图片可缩放、切换已加载的图片。在消息菜单中选择「多选」，每次最多处理 50 条消息。删除只影响自己的记录。

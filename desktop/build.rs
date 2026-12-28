@@ -1,4 +1,23 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=pico.ico");
+        println!("cargo:rerun-if-changed=windows.rc");
+        let file = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("icon.o");
+        let status = if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+            std::process::Command::new("x86_64-w64-mingw32-windres")
+                .args(["windows.rc", "-O", "coff", "-o"])
+                .arg(&file)
+                .status()
+        } else {
+            std::process::Command::new("rc.exe")
+                .args(["/nologo", "/fo"])
+                .arg(&file)
+                .arg("windows.rc")
+                .status()
+        };
+        assert!(status.expect("Windows resource compiler").success());
+        println!("cargo:rustc-link-arg={}", file.display());
+    }
     let revision = std::process::Command::new("git")
         .args(["rev-parse", "--short=8", "HEAD"])
         .output()

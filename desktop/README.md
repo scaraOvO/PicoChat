@@ -1,0 +1,25 @@
+# PicoChat Desktop 0.11
+
+macOS 和 Windows 共用 Rust、GPUI 0.3、GPUI Component 与 Tokio 客户端。界面由 GPUI 原生绘制，Lucide 图标、PicoChat 徽章和好友码生成器随包提供。网络使用 v0.11 的 HTTP JSON 接口和 /live WebSocket，凭据由系统钥匙串或 Windows 凭据管理器保存。默认服务为 https://pico.xym.one 。自部署可在启动前设置 PICO_SERVER 为 HTTPS 站点根地址，本地开发可用 http://127.0.0.1:18787 。
+
+## 桌面预览版
+
+- 登录注册、好友申请和审批、创建群聊、会话筛选和置顶、未读计数、聊天记录增量更新和断线重连。
+- 回车发送，在消息旁打开操作菜单，双击文本点赞，双击对方头像拍一拍。支持编辑、引用、撤回、删除、收藏、多选及多表情回应。搜索范围为已加载的当前聊天。
+- 默认私密输入。打开输入框旁的眼睛可以分享当前草稿和选区。粘贴后返回私密模式。群聊只发送输入提示。
+- 支持图片预览、文件传输、好友码、徽章佩戴、临时状态、好友空间、共享待办和倒计时。切换会话会保留未发送文本，退出账号时清除。
+- Windows 关闭窗口会最小化，可用托盘菜单打开或退出。需要可用的 Direct3D 11 适配器。Mac 可用 ⌘Q 退出。
+- 本次保留 SwiftUI 和 Electron 工程。高级群管理、地图天气选点、语音录制、一起听、系统通知等操作仍请使用已有客户端。桌面版不会替换其他端的安装包。
+
+## 构建
+
+在仓库 desktop 目录使用 Rust stable 1.101 或更新版本，保留 Cargo.lock。首次构建需要下载依赖，依赖已缓存后可给 Cargo 添加 --offline。
+
+```sh
+cargo test --locked
+cargo build --locked --release
+```
+
+macOS 安装 Xcode Command Line Tools 后执行 ./package-mac.sh。脚本按当前架构生成 ad hoc 签名应用及 dist 目录下的 ZIP。Windows 请在带有 MSVC、Windows SDK、rc.exe 和 fxc.exe 的 x64 开发者终端运行上述 Cargo 命令。输出文件为 target/release/picochat.exe。也可从 GitHub Actions 手动启动 Windows GPUI 工作流。
+
+从 macOS 交叉构建 Windows x64 时使用 x86_64-pc-windows-gnu 工具链和 LLVM-MinGW。按 gpui_renderer_d3d11 0.3.0 的 build.rs 用 Windows SDK fxc.exe 编译同版本 shaders.hlsl 的 16 个着色器，将 GPUI_SHADERS_DIR 指向其输出目录。请勿使用空的调试占位文件。交叉编译产物仍需在 Windows 实机检查图形与托盘。

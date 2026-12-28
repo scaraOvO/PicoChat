@@ -1,13 +1,30 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use gpui::{prelude::*, *};
 use gpui_component::Root;
+mod net;
 mod ui;
 const LOGO: &[u8] = include_bytes!("../../public/pico192.png");
+#[cfg(target_os = "macos")]
+actions!(picochat, [Quit, Close]);
+pub static UNREAD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 fn main() {
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(gpui_kit_assets::AllAssets)
         .run(|cx| {
             gpui_component::init(cx);
+            #[cfg(target_os = "macos")]
+            {
+                cx.bind_keys([
+                    KeyBinding::new("cmd-q", Quit, None),
+                    KeyBinding::new("cmd-w", Close, None),
+                ]);
+                cx.on_action(|_: &Quit, c| c.quit())
+                    .on_action(|_: &Close, c| c.quit());
+                cx.set_menus([Menu::new("PicoChat").items([
+                    MenuItem::action("关闭窗口", Close),
+                    MenuItem::action("退出 PicoChat", Quit),
+                ])]);
+            }
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
@@ -68,9 +85,16 @@ fn tray(w: &mut Window, cx: &mut App) {
     });
     let handle = w.window_handle();
     cx.spawn(async move |cx| {
-        let _keep = tray;
+        let mut last = usize::MAX;
         loop {
-            gpui::Timer::after(std::time::Duration::from_millis(160)).await;
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(160))
+                .await;
+            let unread = UNREAD.load(std::sync::atomic::Ordering::Relaxed);
+            if last != unread {
+                last = unread;
+                let _ = tray.set_tooltip(Some(format!("PicoChat · {unread} 条未读")));
+            }
             let mut restore = matches!(
                 TrayIconEvent::receiver().try_recv(),
                 Ok(TrayIconEvent::DoubleClick { .. })
