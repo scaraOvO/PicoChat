@@ -1,0 +1,34 @@
+[package]
+name = "picochat"
+version = "0.11.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui = "=0.3.0"
+gpui-component = "=1.2.0"
+gpui-kit-assets = { version="=1.2.0", features=["bundled"] }
+serde_json = "1"
+tokio = {version="1",features=["rt-multi-thread","time","sync","macros"]}
+tokio-tungstenite = {version="0.28",features=["native-tls"]}
+reqwest = {version="0.12",default-features=false,features=["json","native-tls"]}
+async-channel="2"
+futures-util="0.3"
+keyring = {version="3",features=["apple-native","windows-native"]}
+uuid={version="1",features=["v4"]}
+chrono="0.4"
+base64="0.22"
+qrcode={version="0.14",default-features=false,features=["svg"]}
+image={version="0.25",default-features=false,features=["png","jpeg","gif","webp"]}
+
+
+gpui_platform = {version="=0.3.0", default-features=false, features=["font-kit","runtime_shaders"]}
+[target.'cfg(target_os = "windows")'.dependencies]
+tray-icon="0.21"
+
+[profile.dev]
+debug=0
+
+[profile.release]
+opt-level=2
+strip=true

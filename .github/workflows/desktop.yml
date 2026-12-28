@@ -1,0 +1,24 @@
+name: Windows GPUI
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+          cache-on-failure: true
+      - run: cargo +stable build --locked --release
+      - run: cargo +stable test --locked --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PicoChat-0.11-Windows-x64
+          path: desktop/target/release/picochat.exe
+          if-no-files-found: error

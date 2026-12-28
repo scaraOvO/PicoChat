@@ -1,0 +1,91 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+use gpui::{prelude::*, *};
+use gpui_component::Root;
+mod ui;
+const LOGO: &[u8] = include_bytes!("../../public/pico192.png");
+fn main() {
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::Assets)
+        .run(|cx| {
+            gpui_component::init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit()
+                }
+            })
+            .detach();
+            let opts = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("PicoChat".into()),
+                    ..Default::default()
+                }),
+                window_min_size: Some(size(px(800.), px(560.))),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1080.), px(730.)),
+                    cx,
+                ))),
+                ..Default::default()
+            };
+            cx.open_window(opts, |w, cx| {
+                #[cfg(windows)]
+                tray(w, cx);
+                let view = cx.new(|cx| ui::Pico::new(w, cx));
+                cx.new(|cx| Root::new(view, w, cx))
+            })
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+}
+#[cfg(windows)]
+fn tray(w: &mut Window, cx: &mut App) {
+    use tray_icon::{
+        TrayIconBuilder, TrayIconEvent,
+        menu::{Menu, MenuEvent, MenuItem},
+    };
+    let menu = Menu::new();
+    let open = MenuItem::new("打开 PicoChat", true, None);
+    let quit = MenuItem::new("退出", true, None);
+    if menu.append_items(&[&open, &quit]).is_err() {
+        return;
+    }
+    let rgba = image::load_from_memory(LOGO)
+        .unwrap()
+        .thumbnail(32, 32)
+        .to_rgba8();
+    let icon = tray_icon::Icon::from_rgba(rgba.into_raw(), 32, 32).unwrap();
+    let Ok(tray) = TrayIconBuilder::new()
+        .with_tooltip("PicoChat")
+        .with_menu(Box::new(menu))
+        .with_icon(icon)
+        .build()
+    else {
+        return;
+    };
+    w.on_window_should_close(cx, |w, _| {
+        w.minimize_window();
+        false
+    });
+    let handle = w.window_handle();
+    cx.spawn(async move |cx| {
+        let _keep = tray;
+        loop {
+            gpui::Timer::after(std::time::Duration::from_millis(160)).await;
+            let mut restore = matches!(
+                TrayIconEvent::receiver().try_recv(),
+                Ok(TrayIconEvent::DoubleClick { .. })
+            );
+            if let Ok(event) = MenuEvent::receiver().try_recv() {
+                if &event.id == quit.id() {
+                    cx.update(|cx| cx.quit());
+                    break;
+                }
+                restore |= &event.id == open.id();
+            }
+            if restore {
+                let _ = handle.update(cx, |_, w, _| w.activate_window());
+            }
+        }
+    })
+    .detach();
+}
