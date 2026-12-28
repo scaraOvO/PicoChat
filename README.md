@@ -91,7 +91,7 @@ v0.3 在 Web、Windows、macOS、iOS 和 Android 的聊天中显示链接卡片�
 | 部署 | Docker Compose、Caddy 或 Nginx + Certbot | 容器编排、HTTPS 和 WebSocket 代理 |
 
 ## 部署教程
-
+ 
 ### 1. 本机启动
 
 准备 Git、Docker、支持 `up --wait` 的 Docker Compose 和 OpenSSL。以下命令适用于 Linux、macOS 或 WSL。仅部署服务端和网页时无需在宿主机安装 Node.js。
