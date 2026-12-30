@@ -1,8 +1,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use gpui::{prelude::*, *};
 use gpui_component::Root;
+mod design;
 mod net;
 mod ui;
+#[cfg(windows)]
 const LOGO: &[u8] = include_bytes!("../../public/pico192.png");
 #[cfg(target_os = "macos")]
 actions!(picochat, [Quit, Close]);
@@ -39,7 +41,7 @@ fn main() {
                 window_min_size: Some(size(px(800.), px(560.))),
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(1080.), px(730.)),
+                    size(px(1180.), px(780.)),
                     cx,
                 ))),
                 ..Default::default()

@@ -1,3 +1,4 @@
+use crate::design::{Palette, Preferences, TONES};
 use crate::net::{self, Event};
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -120,6 +121,11 @@ pub struct Pico {
     busy: bool,
     dirty: bool,
     dark: bool,
+    prefs: Preferences,
+    colors: Palette,
+    scene: Arc<Image>,
+    group_mode: bool,
+    group_members: HashSet<i64>,
     private: bool,
     tab: usize,
     filter: usize,
@@ -138,7 +144,7 @@ pub struct Pico {
     images: HashMap<String, Arc<Image>>,
     requested: HashSet<String>,
     badges: HashMap<String, Arc<Image>>,
-    logo: Arc<Image>,
+
     qr: Option<Arc<Image>>,
     viewer: String,
     failed: Option<V>,
@@ -159,7 +165,7 @@ impl Pico {
             "搜索聊天记录",
             "设置 1 小时状态",
             "群名称",
-            "好友 UID，用逗号分隔",
+            "搜索好友",
             "签名",
             "写下共同回忆",
             "待办用逗号分隔，倒计时填写标题",
@@ -180,7 +186,7 @@ impl Pico {
             }
         })
         .detach();
-        for i in [0, 1, 3, 4, 5, 6, 7, 8] {
+        for i in [0, 1, 3, 4, 5, 6, 7, 8, 10] {
             cx.subscribe_in(
                 &fields[i],
                 w,
@@ -254,7 +260,36 @@ impl Pico {
             w.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
+        let prefs = Preferences::load();
+        let dark = prefs.dark(dark);
+        let colors = Palette::new(prefs.tone, dark);
+        Theme::change(
+            if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            Some(w),
+            cx,
+        );
+        let weak = cx.weak_entity();
+        w.observe_window_appearance(move |w, cx| {
+            let _ = weak.update(cx, |p, c| {
+                if p.prefs.mode == 0 {
+                    p.apply_theme(w, c)
+                }
+            });
+        })
+        .detach();
         Self {
+            prefs,
+            colors,
+            scene: Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                include_bytes!("../art/Scene.svg").to_vec(),
+            )),
+            group_mode: false,
+            group_members: HashSet::new(),
             tx,
             fields,
             state: V::Null,
@@ -305,7 +340,7 @@ impl Pico {
                     )
                 })
                 .collect(),
-            logo: Arc::new(Image::from_bytes(ImageFormat::Png, super::LOGO.to_vec())),
+
             qr: None,
             viewer: String::new(),
             failed: None,
@@ -358,7 +393,7 @@ impl Pico {
         )
     }
     fn read(&mut self) {
-        if self.panel == "search" || !self.viewer.is_empty() {
+        if self.tab != 0 || self.panel == "search" || !self.viewer.is_empty() {
             return;
         }
         if let Some(m) = self.rows.last()
@@ -408,6 +443,8 @@ impl Pico {
     }
     fn choose(&mut self, id: String, w: &mut Window, cx: &mut C) {
         if !id.is_empty() && id == self.room {
+            self.tab = 0;
+            self.panel.clear();
             return;
         }
         if !self.room.is_empty() {
@@ -526,6 +563,8 @@ impl Pico {
                 self.viewer.clear();
                 self.dirty = false;
                 self.filter = 0;
+                self.group_members.clear();
+                self.group_mode = false;
 
                 for field in &self.fields {
                     put(field, String::new(), w, cx)
@@ -608,7 +647,7 @@ impl Pico {
                         put(&self.fields[2], s(&self.me()["nick"]).into(), w, cx);
                         put(&self.fields[11], s(&self.me()["bio"]).into(), w, cx);
                     }
-                    for p in list(&self.state["people"]) {
+                    for p in list(&self.state["people"]).iter().chain(list(&self.state["rooms"])) {
                         let path = s(&p["avatar"]);
                         if !path.is_empty() && self.requested.insert(path.into()) {
                             self.call("avatar", json!(path))
@@ -660,6 +699,11 @@ impl Pico {
                 }
                 "upload" => self.call("send", json!({"room":b["room"],"file":v["key"],"clientId":uuid::Uuid::new_v4().to_string()})),
                 "group" => {
+                    self.group_members.clear();
+                    self.group_mode = false;
+                    for i in [9, 10] {
+                        put(&self.fields[i], String::new(), w, cx)
+                    }
                     self.choose(s(&v["room"]).into(), w, cx);
                     self.sync()
                 }
@@ -747,27 +791,44 @@ fn tap(
             c.notify()
         }))
 }
-const TEAL: u32 = 0x087c71;
 impl Pico {
+    fn apply_theme(&mut self, w: &mut Window, cx: &mut C) {
+        self.dark = self.prefs.dark(matches!(
+            w.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        ));
+        self.colors = Palette::new(self.prefs.tone, self.dark);
+        self.prefs.save();
+        Theme::change(
+            if self.dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            Some(w),
+            cx,
+        );
+        cx.notify();
+    }
     fn paper(&self) -> Rgba {
-        rgb(if self.dark { 0x182328 } else { 0xffffff })
+        self.colors.paper
     }
     fn ground(&self) -> Rgba {
-        rgb(if self.dark { 0x10191e } else { 0xf2f6f7 })
+        self.colors.ground
     }
     fn ink(&self) -> Rgba {
-        rgb(if self.dark { 0xe9f3f2 } else { 0x183136 })
+        self.colors.ink
     }
     fn accent(&self) -> Rgba {
-        rgb(if self.dark { 0x67dbc8 } else { TEAL })
+        self.colors.accent
     }
     fn tint(&self) -> Rgba {
-        rgb(if self.dark { 0x20443f } else { 0xd7f3ec })
+        self.colors.tint
     }
     fn note(&self, text: impl Into<SharedString>) -> Div {
         div()
             .text_size(px(12.))
-            .text_color(rgb(if self.dark { 0x94abae } else { 0x667f83 }))
+            .text_color(self.colors.muted)
             .truncate()
             .child(text.into())
     }
@@ -777,7 +838,11 @@ impl Pico {
             .flex_shrink_0()
             .rounded_full()
             .overflow_hidden()
-            .bg(self.tint())
+            .bg(if n(&p["uid"]) % 2 == 0 {
+                self.colors.pale
+            } else {
+                self.tint()
+            })
             .text_color(self.accent())
             .justify_center()
             .text_size(px(size * 0.41));
@@ -785,6 +850,7 @@ impl Pico {
             d.child(
                 img(img_data.clone())
                     .size_full()
+                    .rounded_full()
                     .object_fit(ObjectFit::Cover),
             )
         } else {
@@ -802,190 +868,278 @@ impl Pico {
             }))
     }
     fn input(&self, i: usize) -> Div {
-        row()
+        let mut field = row()
             .w_full()
-            .rounded_lg()
-            .px_2()
-            .py_1()
-            .bg(self.ground())
+            .rounded_xl()
+            .px_3()
+            .h(px(44.))
+            .bg(self.colors.pale);
+        if let Some(g) = match i {
+            0 => Some(I::User),
+            1 => Some(I::Lock),
+            2 => Some(I::AtSign),
+            3 => Some(I::Mail),
+            4 | 6 | 7 => Some(I::Search),
+            _ => None,
+        } {
+            field = field.child(icon(g).size(px(17.)).text_color(self.colors.muted));
+        }
+        if i == 4 || i == 6 {
+            field = field.rounded_full().h(px(48.))
+        }
+        field
             .child(
-                Input::new(&self.fields[i])
-                    .appearance(false)
-                    .bordered(false),
+                space().min_w_0().child(
+                    Input::new(&self.fields[i])
+                        .appearance(false)
+                        .bordered(false)
+                        .when(i == 1, |el| el.mask_toggle()),
+                ),
             )
+            .when(i == 4, |d| {
+                d.child(
+                    self.note(if cfg!(target_os = "macos") {
+                        "⌘ K"
+                    } else {
+                        "Ctrl K"
+                    })
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(self.colors.border)
+                    .px_2()
+                    .py_1(),
+                )
+            })
     }
-    fn login_page(&self, cx: &C) -> Div {
+    fn login_page(&self, cx: &C, short: bool) -> Div {
         let reg = self.register;
+        let banner = div()
+            .relative()
+            .w_full()
+            .h(px(if short { 104. } else { 182. }))
+            .rounded_t(px(26.))
+            .overflow_hidden()
+            .bg(rgb(0xbef0e2))
+            .child(
+                img(self.scene.clone())
+                    .rounded_t(px(26.))
+                    .size_full()
+                    .rounded_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+            .child(
+                row()
+                    .absolute()
+                    .top_5()
+                    .left_6()
+                    .text_color(rgb(0x12534e))
+                    .child(img(self.colors.logo.clone()).size(px(33.)))
+                    .child(heavy("PicoChat").text_size(px(22.))),
+            );
+        let tabs = row()
+            .bg(self.colors.pale)
+            .rounded_xl()
+            .p_1()
+            .child(
+                tap("login-tab", cx, |p, _, _| p.register = false)
+                    .flex_1()
+                    .when(!reg, |b| {
+                        b.bg(self.colors.base).text_color(self.accent()).shadow_sm()
+                    })
+                    .child("登录"),
+            )
+            .child(
+                tap("register-tab", cx, |p, _, _| p.register = true)
+                    .flex_1()
+                    .when(reg, |b| {
+                        b.bg(self.colors.base).text_color(self.accent()).shadow_sm()
+                    })
+                    .child("注册"),
+            );
+        let form = col()
+            .px(px(36.))
+            .py_5()
+            .gap_3()
+            .child(tabs)
+            .child(self.input(0))
+            .when(reg, |d| d.child(self.input(2)).child(self.input(3)))
+            .child(self.input(1))
+            .child(
+                tap("auth", cx, |p, _, c| {
+                    if !p.busy {
+                        p.auth(c)
+                    }
+                })
+                .rounded_xl()
+                .h(px(45.))
+                .bg(self.accent())
+                .text_color(self.colors.on)
+                .child(if self.busy {
+                    "连接中…"
+                } else if reg {
+                    "注册"
+                } else {
+                    "登录"
+                })
+                .child(icon(I::ArrowRight)),
+            )
+            .child(
+                tap("status", cx, |_, _, c| {
+                    c.open_url(&format!("{}/status", net::origin()))
+                })
+                .p_0()
+                .child(self.note("服务状态")),
+            );
         col().size_full().items_center().justify_center().child(
             col()
-                .w(px(364.))
-                .gap_3()
-                .p_6()
-                .rounded_2xl()
+                .w(px(410.))
+                .rounded(px(26.))
+                .shadow_lg()
                 .bg(self.paper())
-                .shadow_md()
-                .child(
-                    row()
-                        .mb_3()
-                        .child(img(self.logo.clone()).size(px(48.)).rounded_xl())
-                        .child(
-                            col()
-                                .child(heavy("PicoChat").text_2xl())
-                                .child(self.note(if reg {
-                                    "创建账号"
-                                } else {
-                                    "欢迎回来"
-                                })),
-                        ),
-                )
-                .child(self.input(0))
-                .child(self.input(1))
-                .when(reg, |d| d.child(self.input(2)).child(self.input(3)))
-                .child(
-                    tap("auth", cx, |p, _, c| p.auth(c))
-                        .bg(rgb(TEAL))
-                        .text_color(rgb(0xffffff))
-                        .h(px(40.))
-                        .child(if self.busy {
-                            "连接中…"
-                        } else if reg {
-                            "注册"
-                        } else {
-                            "登录"
-                        }),
-                )
-                .child(
-                    tap("register", cx, |p, _, _| p.register = !p.register)
-                        .text_color(self.accent())
-                        .child(if reg {
-                            "已有账号 · 登录"
-                        } else {
-                            "创建账号"
-                        }),
-                )
-                .child(
-                    self.note(format!(
-                        "{}  ·  v0.11  /  {}",
-                        net::origin().trim_start_matches("https://"),
-                        env!("PICO_REV")
-                    ))
-                    .text_center(),
-                ),
+                .overflow_hidden()
+                .child(banner)
+                .child(form),
         )
     }
     fn rail(&self, cx: &C) -> Div {
         let mut d = col()
+            .w(px(72.))
+            .flex_shrink_0()
             .h_full()
-            .w(px(68.))
-            .py_4()
             .items_center()
-            .gap_3()
-            .bg(self.ground())
-            .child(img(self.logo.clone()).size(px(36.)).rounded_lg().mb_4());
+            .pt(px(22.))
+            .pb_4()
+            .gap(px(14.))
+            .child(img(self.colors.logo.clone()).size(px(38.)).mb_4());
         for (i, ic) in [I::MessageCircle, I::Users, I::Settings]
             .into_iter()
             .enumerate()
         {
+            if i == 2 {
+                d = d.child(space())
+            }
             d = d.child(
                 tap(("rail", i), cx, move |p, w, c| {
-                    if i != 0 && !p.room.is_empty() {
+                    if i == 1 {
                         p.choose(String::new(), w, c)
                     }
                     p.tab = i;
+                    p.group_mode = false;
                     p.panel.clear();
-                    p.sequence += 1
+                    p.sequence += 1;
                 })
-                .size(px(42.))
-                .rounded_xl()
+                .w(px(52.))
+                .h(px(44.))
+                .rounded_full()
+                .text_color(self.colors.muted)
                 .when(self.tab == i, |b| {
                     b.bg(self.tint()).text_color(self.accent())
                 })
-                .child(icon(ic)),
+                .child(icon(ic).size(px(21.))),
             );
         }
-        d.child(space())
-            .child(
-                tap("theme", cx, |p, w, c| {
-                    p.dark = !p.dark;
-                    Theme::change(
-                        if p.dark {
-                            ThemeMode::Dark
-                        } else {
-                            ThemeMode::Light
-                        },
-                        Some(w),
-                        c,
-                    )
-                })
-                .child(icon(if self.dark { I::Sun } else { I::Moon })),
-            )
-            .child(
-                tap("account", cx, |p, w, c| {
-                    p.choose(String::new(), w, c);
-                    p.tab = 2
-                })
-                .child(self.avatar(self.me(), 34.)),
-            )
+        d.child(
+            tap("account", cx, |p, _, _| {
+                p.panel.clear();
+                p.group_mode = false;
+                p.tab = 2;
+            })
+            .child(self.avatar(self.me(), 36.)),
+        )
     }
-    fn sidebar(&self, cx: &C) -> Div {
+    fn open_group(&mut self, w: &mut Window, c: &mut C) {
+        self.choose(String::new(), w, c);
+        self.tab = 1;
+        self.group_mode = true;
+        w.focus(&self.fields[9].focus_handle(c), c)
+    }
+    fn chat_avatar(&self, r: &V, size: f32) -> Div {
+        if !r["owner"].is_number() {
+            let peer = self.person(self.peer(r));
+            return div()
+                .relative()
+                .flex_shrink_0()
+                .child(self.avatar(peer, size))
+                .when(s(&peer["status"]) == "在线", |b| {
+                    b.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .right_0()
+                            .size(px(13.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(self.paper())
+                            .bg(rgb(0x1bb979)),
+                    )
+                });
+        }
+        if self.images.contains_key(s(&r["avatar"])) {
+            return self.avatar(r, size);
+        }
+        let mut d = row()
+            .flex_wrap()
+            .gap(px(2.))
+            .size(px(size))
+            .flex_shrink_0()
+            .rounded_xl()
+            .overflow_hidden();
+        for uid in list(&r["members"]).iter().take(4) {
+            d = d.child(
+                self.avatar(self.person(n(uid)), size / 2. - 1.)
+                    .rounded_md(),
+            );
+        }
+        d
+    }
+    fn titled(&self, r: &V) -> Div {
+        let mut d = row().min_w_0().gap_1().child(heavy(self.title(r)));
+        if !r["owner"].is_number() {
+            for id in list(&self.person(self.peer(r))["wornBadges"]) {
+                if let Some(b) = self.badges.get(s(id)) {
+                    d = d.child(img(b.clone()).size(px(16.)).flex_shrink_0())
+                }
+            }
+        }
+        d
+    }
+    fn sidebar(&self, cx: &C, width: f32) -> Div {
         let mut d = col()
-            .w(px(300.))
+            .w(px(width))
             .flex_shrink_0()
             .h_full()
-            .bg(self.paper())
-            .border_r_1()
-            .border_color(self.ground())
-            .px_3()
+            .pl_1()
+            .pr_3()
+            .pb_3()
             .gap_3()
             .child(
                 row()
-                    .pt_4()
-                    .px_1()
-                    .child(heavy(["消息", "好友", "我的"][self.tab]).text_xl())
+                    .h(px(68.))
+                    .pl_3()
+                    .pr_1()
+                    .child(heavy(["聊天", "通讯录", "个人设置"][self.tab]).text_size(px(25.)))
                     .child(space())
-                    .child(self.note(if self.online {
-                        "● 在线"
-                    } else {
-                        "○ 重连中"
-                    }))
-                    .child(
-                        tap("add", cx, |p, w, c| {
-                            p.choose(String::new(), w, c);
-                            p.tab = 1;
-                            w.focus(&p.fields[6].focus_handle(c), c)
-                        })
-                        .child(icon(I::UserPlus)),
-                    ),
-            );
-        if self.tab == 2 {
-            return d
-                .child(self.avatar(self.me(), 64.))
-                .child(self.name(self.me()))
-                .child(self.note(format!("@{}  ·  {}", s(&self.me()["name"]), self.uid())))
-                .child(self.note(s(&self.me()["bio"]).to_string()))
-                .child(
-                    tap("favorites", cx, |p, _, _| {
-                        p.toggle("favorites");
-                        if !p.panel.is_empty() {
-                            p.call("favorites", json!({}))
-                        }
-                    })
-                    .child(icon(I::Star))
-                    .child(if self.panel == "favorites" {
-                        "个人资料"
-                    } else {
-                        "我的收藏"
+                    .when(!self.online, |b| b.child(self.note("重连中")))
+                    .when(self.tab != 2, |b| {
+                        b.child(
+                            tap("add", cx, |p, w, c| {
+                                p.choose(String::new(), w, c);
+                                p.tab = 1;
+                                p.group_mode = false;
+                                w.focus(&p.fields[6].focus_handle(c), c)
+                            })
+                            .child(icon(I::UserPlus)),
+                        )
+                        .child(
+                            tap("new-group", cx, |p, w, c| p.open_group(w, c))
+                                .size(px(43.))
+                                .bg(self.tint())
+                                .text_color(self.accent())
+                                .rounded(px(15.))
+                                .child(icon(I::Plus)),
+                        )
                     }),
-                )
-                .child(space())
-                .child(self.note(format!("PicoChat  v0.11   /   {}", env!("PICO_REV"))))
-                .child(
-                    tap("logout", cx, |p, _, _| p.call("logout", json!({})))
-                        .mb_4()
-                        .child(icon(I::LogOut))
-                        .child("退出登录"),
-                );
-        }
+            );
         if self.tab == 1 {
             d = d.child(
                 row()
@@ -1027,18 +1181,24 @@ impl Pico {
         } else {
             d =
                 d.child(self.input(4)).child(
-                    row().children(["全部", "未读", "群聊"].into_iter().enumerate().map(
-                        |(idx, t)| {
-                            tap(("filter", idx), cx, move |p, _, _| p.filter = idx)
-                                .flex_1()
-                                .text_sm()
-                                .rounded_full()
-                                .when(self.filter == idx, |d| {
-                                    d.bg(self.tint()).text_color(self.accent())
-                                })
-                                .child(t)
-                        },
-                    )),
+                    row()
+                        .rounded(px(15.))
+                        .p_1()
+                        .bg(self.colors.pale)
+                        .gap_1()
+                        .children(["全部", "未读", "群聊"].into_iter().enumerate().map(
+                            |(idx, t)| {
+                                tap(("filter", idx), cx, move |p, _, _| p.filter = idx)
+                                    .flex_1()
+                                    .text_size(px(13.))
+                                    .h(px(32.))
+                                    .rounded(px(11.))
+                                    .when(self.filter == idx, |d| {
+                                        d.bg(self.colors.base).shadow_sm().text_color(self.accent())
+                                    })
+                                    .child(t)
+                            },
+                        )),
                 );
         }
         let mut rooms = col().id("rooms").flex_1().overflow_y_scroll().gap_1();
@@ -1061,16 +1221,7 @@ impl Pico {
                 continue;
             }
             let person = self.person(self.peer(r));
-            let avatar = if group {
-                row()
-                    .size(px(43.))
-                    .rounded_full()
-                    .bg(self.ground())
-                    .justify_center()
-                    .child(icon(I::Users))
-            } else {
-                self.avatar(person, 43.)
-            };
+            let avatar = self.chat_avatar(r, if self.prefs.dense { 36. } else { 45. });
             let sub = if self.tab == 1 {
                 format!("@{} · {}", s(&person["name"]), self.peer(r))
             } else {
@@ -1079,8 +1230,19 @@ impl Pico {
             let item = tap(("room", i), cx, move |p, w, c| p.choose(id.clone(), w, c))
                 .flex_shrink_0()
                 .gap_3()
-                .rounded_xl()
-                .h(px(70.))
+                .rounded(px(21.))
+                .px_3()
+                .h(px(if self.prefs.dense { 58. } else { 78. }))
+                .when(!active && r["pref"]["pin"] == true, |d| {
+                    d.bg(self.colors.pale)
+                })
+                .hover(|b| {
+                    b.bg(if active {
+                        self.tint()
+                    } else {
+                        self.colors.pale
+                    })
+                })
                 .when(active, |d| d.bg(self.tint()))
                 .child(avatar)
                 .child(
@@ -1089,24 +1251,28 @@ impl Pico {
                         .gap_1()
                         .child(
                             row()
-                                .child(heavy(title))
+                                .child(self.titled(r).text_size(px(16.)))
                                 .child(space())
                                 .when(r["pref"]["pin"] == true, |d| {
                                     d.child(icon(I::Pin).size(px(12.)))
                                 })
                                 .child(self.note(clock(n(&r["time"])))),
                         )
-                        .child(row().child(self.note(sub).flex_1()).when(unread > 0, |d| {
-                            d.child(
-                                div()
-                                    .bg(rgb(TEAL))
-                                    .text_color(rgb(0xffffff))
-                                    .px_1()
-                                    .rounded_full()
-                                    .text_xs()
-                                    .child(unread.to_string()),
-                            )
-                        })),
+                        .child(
+                            row()
+                                .child(self.note(sub).text_size(px(13.)).flex_1())
+                                .when(unread > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .bg(self.accent())
+                                            .text_color(self.colors.on)
+                                            .px_1()
+                                            .rounded_full()
+                                            .text_xs()
+                                            .child(unread.to_string()),
+                                    )
+                                }),
+                        ),
                 );
             rooms = rooms.child(item);
         }
@@ -1114,21 +1280,114 @@ impl Pico {
     }
 }
 impl Render for Pico {
-    fn render(&mut self, _: &mut Window, cx: &mut C) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut C) -> impl IntoElement {
+        let size = w.viewport_size();
         let base = col()
             .size_full()
             .bg(self.ground())
             .text_color(self.ink())
             .text_size(px(15.))
-            .relative();
+            .relative()
+            .capture_key_down(cx.listener(|p, event: &KeyDownEvent, w, c| {
+                if !p.login {
+                    return;
+                }
+                let k = &event.keystroke;
+                let command = if cfg!(target_os = "macos") {
+                    k.modifiers.platform
+                } else {
+                    k.modifiers.control
+                };
+                match k.key.as_str() {
+                    "k" if command => {
+                        p.tab = 0;
+                        p.panel.clear();
+                        p.group_mode = false;
+                        w.focus(&p.fields[4].focus_handle(c), c)
+                    }
+                    "/" if command && !p.room.is_empty() => {
+                        p.panel = "search".into();
+                        w.focus(&p.fields[7].focus_handle(c), c)
+                    }
+                    "escape" => {
+                        if !p.viewer.is_empty() {
+                            p.viewer.clear()
+                        } else if !p.menu.is_empty() {
+                            p.menu.clear()
+                        } else if !p.panel.is_empty() {
+                            p.panel.clear()
+                        } else if p.tab == 2 {
+                            p.tab = 0;
+                        } else if !p.selected.is_empty() {
+                            p.selected.clear()
+                        } else if p.group_mode {
+                            p.group_mode = false
+                        } else {
+                            p.choose(String::new(), w, c)
+                        }
+                    }
+                    _ => return,
+                }
+                c.stop_propagation();
+                c.notify()
+            }));
         let body = if !self.login {
-            self.login_page(cx)
+            self.login_page(cx, size.height < px(640.))
+        } else if self.tab == 2 {
+            let saved = self.panel == "favorites";
+            let title = if saved {
+                "我的收藏"
+            } else {
+                "个人设置"
+            };
+            col()
+                .size_full()
+                .justify_center()
+                .items_center()
+                .bg(self.colors.pale)
+                .p_5()
+                .child(
+                    col()
+                        .w_full()
+                        .max_w(px(790.))
+                        .h_full()
+                        .max_h(px(655.))
+                        .rounded(px(24.))
+                        .overflow_hidden()
+                        .bg(self.paper())
+                        .shadow_lg()
+                        .child(
+                            row()
+                                .px_5()
+                                .py_3()
+                                .border_b_1()
+                                .border_color(self.colors.border)
+                                .when(saved, |d| {
+                                    d.child(
+                                        tap("back-profile", cx, |p, _, _| p.panel.clear())
+                                            .child(icon(I::ChevronLeft)),
+                                    )
+                                })
+                                .child(heavy(title).text_lg())
+                                .child(space())
+                                .child(
+                                    tap("settings-close", cx, |p, _, _| {
+                                        p.tab = 0;
+                                        p.panel.clear()
+                                    })
+                                    .bg(self.colors.pale)
+                                    .rounded_full()
+                                    .child(icon(I::X)),
+                                ),
+                        )
+                        .child(self.main_view(cx)),
+                )
         } else {
             row()
                 .gap_0()
                 .size_full()
                 .child(self.rail(cx))
-                .child(self.sidebar(cx))
+                .child(self.sidebar(cx, (f32::from(size.width) * 0.30).clamp(270., 380.)))
                 .child(self.main_view(cx))
         };
         base.child(body).when(!self.toast.is_empty(), |d| {
@@ -1138,8 +1397,8 @@ impl Render for Pico {
                     .top_3()
                     .right_3()
                     .rounded_lg()
-                    .bg(rgb(TEAL))
-                    .text_color(rgb(0xffffff))
+                    .bg(self.accent())
+                    .text_color(self.colors.on)
                     .p_3()
                     .child(self.toast.clone()),
             )
@@ -1232,7 +1491,7 @@ impl Pico {
                             div()
                                 .h_full()
                                 .rounded_full()
-                                .bg(rgb(TEAL))
+                                .bg(self.accent())
                                 .w(relative(done.len() as f32 / items.len().max(1) as f32)),
                         ),
                 )
@@ -1255,8 +1514,8 @@ impl Pico {
                             .border_1()
                             .border_color(self.accent())
                             .when(checked, |d| {
-                                d.bg(rgb(TEAL))
-                                    .child(icon(I::Check).size(px(13.)).text_color(rgb(0xffffff)))
+                                d.bg(self.accent())
+                                    .child(icon(I::Check).size(px(13.)).text_color(self.colors.on))
                             }),
                     )
                     .child(
@@ -1413,6 +1672,16 @@ impl Pico {
                 .unwrap_or("引用消息");
             d = d.child(self.note(format!("↳ {}", reply.chars().take(34).collect::<String>())))
         }
+        let plain = !m["widget"].is_object() && !f.is_object();
+        let receipt = || {
+            let r = self.current();
+            let seen = list(&r["members"])
+                .iter()
+                .map(n)
+                .any(|u| u != self.uid() && n(&r["read"][u.to_string()]) >= n(&m["time"]));
+            self.note(if seen { "✓✓" } else { "✓" })
+                .text_color(self.accent())
+        };
         let content = if m["widget"].is_object() {
             self.card(m, i, cx)
         } else if f.is_object() {
@@ -1449,10 +1718,12 @@ impl Pico {
             let key = id.clone();
             let text = s(&m["text"]).to_string();
             let mut b = col()
-                .rounded_xl()
-                .bg(if mine { self.tint() } else { self.paper() })
-                .px_3()
-                .py_2()
+                .rounded(px(20.))
+                .when(mine, |b| b.rounded_br(px(6.)))
+                .when(!mine, |b| b.rounded_bl(px(6.)))
+                .bg(if mine { self.tint() } else { self.colors.pale })
+                .px(px(14.))
+                .py(px(10.))
                 .max_w(px(395.))
                 .child(
                     div()
@@ -1476,7 +1747,11 @@ impl Pico {
                     )
                 }
             }
-            b
+            b.when(mine, |b| {
+                b.relative()
+                    .pr(px(38.))
+                    .child(receipt().absolute().right_2().bottom_1())
+            })
         };
         let key = id.clone();
         let mut line = row()
@@ -1516,7 +1791,9 @@ impl Pico {
         if m["star"] == true {
             meta = meta.child(icon(I::Star).size(px(13.)).text_color(self.accent()))
         }
-        for (k, (emoji, (total, own))) in reactions(m, self.uid()).into_iter().enumerate() {
+        let replies = reactions(m, self.uid());
+        let has_reactions = !replies.is_empty();
+        for (k, (emoji, (total, own))) in replies.into_iter().enumerate() {
             let mid = id.clone();
             let label = format!("{emoji} {total}");
             meta = meta.child(
@@ -1527,19 +1804,16 @@ impl Pico {
                 .py_1()
                 .rounded_full()
                 .text_xs()
-                .bg(if own { self.tint() } else { self.paper() })
+                .bg(if own { self.tint() } else { self.colors.pale })
                 .child(label),
             )
         }
-        if mine {
-            let r = self.current();
-            let seen = list(&r["members"])
-                .iter()
-                .map(n)
-                .any(|u| u != self.uid() && n(&r["read"][u.to_string()]) >= n(&m["time"]));
-            meta = meta.child(self.note(if seen { "✓✓" } else { "✓" }))
+        if (mine && !plain) || m["star"] == true || has_reactions {
+            if mine && !plain {
+                meta = meta.child(receipt())
+            }
+            d = d.child(meta)
         }
-        d = d.child(meta);
         if self.menu == id {
             d = d.child(
                 self.actions(m, i, cx)
@@ -1572,6 +1846,86 @@ impl Pico {
     }
 }
 impl Pico {
+    fn appearance(&self, cx: &C) -> Div {
+        let modes =
+            row()
+                .w_full()
+                .rounded_xl()
+                .bg(self.colors.pale)
+                .p_1()
+                .gap_1()
+                .children(["跟随系统", "浅色", "深色"].into_iter().enumerate().map(
+                    |(i, label)| {
+                        tap(("mode", i), cx, move |p, w, c| {
+                            p.prefs.mode = i;
+                            p.apply_theme(w, c)
+                        })
+                        .flex_1()
+                        .gap_1()
+                        .text_size(px(13.))
+                        .when(i == self.prefs.mode, |b| {
+                            b.bg(self.colors.base).text_color(self.accent()).shadow_sm()
+                        })
+                        .child(icon([I::Monitor, I::Sun, I::Moon][i]).size(px(15.)))
+                        .child(label)
+                    },
+                ));
+        let tones = row()
+            .w_full()
+            .gap_1()
+            .children(
+                TONES
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (name, day, night))| {
+                        tap(("palette", i), cx, move |p, w, c| {
+                            p.prefs.tone = i;
+                            p.apply_theme(w, c)
+                        })
+                        .flex_1()
+                        .flex_col()
+                        .p_0()
+                        .child(
+                            row()
+                                .justify_center()
+                                .rounded_full()
+                                .size(px(31.))
+                                .bg(rgb(if self.dark { night } else { day }))
+                                .when(i == self.prefs.tone, |b| {
+                                    b.child(icon(I::Check).text_color(self.colors.on))
+                                }),
+                        )
+                        .child(self.note(name))
+                    }),
+            );
+        col()
+            .w_full()
+            .gap_3()
+            .child(heavy("外观与操作").text_color(self.accent()))
+            .child(modes)
+            .child(tones)
+            .child(
+                tap("dense", cx, |p, _, _| {
+                    p.prefs.dense = !p.prefs.dense;
+                    p.prefs.save()
+                })
+                .child("紧凑排列")
+                .child(space())
+                .child(
+                    row()
+                        .rounded_full()
+                        .w(px(38.))
+                        .p(px(3.))
+                        .bg(if self.prefs.dense {
+                            self.accent()
+                        } else {
+                            self.colors.muted
+                        })
+                        .when(self.prefs.dense, |b| b.justify_end())
+                        .child(div().size(px(15.)).bg(self.colors.base).rounded_full()),
+                ),
+            )
+    }
     fn profile(&self, cx: &C) -> Div {
         let me = self.me();
         let uid = self.uid();
@@ -1596,37 +1950,22 @@ impl Pico {
                 }),
             );
         }
-        col()
-            .w(px(370.))
-            .gap_3()
-            .p_5()
-            .rounded_2xl()
-            .bg(self.paper())
-            .items_center()
-            .when_some(self.qr.clone(), |d, img_data| d.child(img(img_data).size(px(154.)).rounded_lg()))
-            .child(
-                tap("qr", cx, move |p, _, c| {
-                    c.write_to_clipboard(ClipboardItem::new_string(format!("{}/?friend={uid}", net::origin())));
-                    p.notice("好友链接已复制")
-                })
-                .child(icon(I::QrCode))
-                .child("复制好友链接"),
-            )
-            .child(badges)
-            .child(
-                tap("global-type", cx, |p, _, _| p.call("typewriter", json!({"enabled":p.me()["typewriter"]==false})))
-                    .child(icon(if me["typewriter"] == false { I::EyeOff } else { I::Eye }))
-                    .child(if me["typewriter"] == false { "打字机已关闭" } else { "允许打字机" }),
-            )
-            .child(self.input(2))
-            .child(self.input(11))
+        let info=col().w(px(319.)).gap_3()
+           .child(row().gap_3().child(self.avatar(me,62.)).child(col().flex_1().child(self.name(me).text_lg()).child(self.note(format!("@{} · {uid}",s(&me["name"])))).child(self.note(s(&me["email"]).to_string()))))
+           .child(tap("show-qr",cx,|p,_,_|p.toggle("qr")).bg(self.tint()).text_color(self.accent()).rounded_xl().child(icon(I::QrCode)).child("主页 · 好友码").child(space()).child(icon(I::ChevronRight)))
+           .when(self.panel=="qr",|d|d.child(col().items_center().gap_2()
+              .when_some(self.qr.clone(),|d,pic|d.child(img(pic).size(px(177.)).rounded_lg()))
+              .child(tap("copy-qr",cx,move|p,_,c|{c.write_to_clipboard(ClipboardItem::new_string(format!("{}/?friend={uid}",net::origin())));p.notice("好友链接已复制")}).text_color(self.accent()).child(icon(I::Link)).child("复制好友链接"))))
+           .child(heavy("昵称").text_sm())
+           .child(self.input(2))
+            .child(heavy("签名").text_sm()).child(self.input(11))
             .child(
                 row()
                     .child(
                         tap("save", cx, |p, _, c| {
                             p.call("profile", json!({"nick":val(&p.fields[2],c),"bio":val(&p.fields[11],c),"invisible":p.me()["invisible"]}))
                         })
-                        .bg(self.tint())
+                        .bg(self.accent()).text_color(self.colors.on).flex_1()
                         .child("保存资料"),
                     )
                     .child(
@@ -1636,18 +1975,81 @@ impl Pico {
                         .child(if me["invisible"] == true { "取消隐身" } else { "隐身" }),
                     ),
             )
-            .child(
+            .child(heavy("临时状态").text_sm()).child(
                 row()
                     .w_full()
                     .child(space().min_w_0().child(self.input(8)))
                     .child(tap("mood", cx, |p, w, c| p.mood(w, c)).child(icon(I::Check))),
             )
-            .child(self.note(s(&me["mood"]).to_string()))
+            .child(self.note(s(&me["mood"]).to_string()));
+        let settings = col()
+            .flex_1()
+            .gap_3()
+            .child(self.appearance(cx))
+            .child(heavy("聊天与通知").text_color(self.accent()))
+            .child(
+                col()
+                    .bg(self.colors.pale)
+                    .p_2()
+                    .rounded_xl()
+                    .child(
+                        tap("global-type", cx, |p, _, _| {
+                            p.call("typewriter", json!({"enabled":p.me()["typewriter"]==false}))
+                        })
+                        .child(icon(I::Keyboard).text_color(self.accent()))
+                        .child("打字机")
+                        .child(space())
+                        .child(self.note(if me["typewriter"] == false {
+                            "已关闭"
+                        } else {
+                            "已开启"
+                        })),
+                    )
+                    .child(
+                        tap("favorites", cx, |p, _, _| {
+                            p.panel = "favorites".into();
+                            p.call("favorites", json!({}))
+                        })
+                        .child(icon(I::Star).text_color(self.accent()))
+                        .child("收藏")
+                        .child(space())
+                        .child(icon(I::ChevronRight)),
+                    ),
+            )
+            .when(!list(&me["ownedBadges"]).is_empty(), |d| {
+                d.child(heavy("我的徽章").text_color(self.accent()))
+                    .child(badges)
+            })
+            .child(
+                tap("logout", cx, |p, _, _| p.call("logout", json!({})))
+                    .text_color(rgb(0xcf4148))
+                    .child(icon(I::LogOut))
+                    .child("退出登录"),
+            )
+            .child(
+                self.note(format!("PicoChat  v0.11   /   {}", env!("PICO_REV")))
+                    .text_center(),
+            );
+        row()
+            .w_full()
+            .items_start()
+            .gap_6()
+            .child(info)
+            .child(settings)
     }
     fn controls(&self, cx: &C) -> Div {
         let mut d = col().bg(self.paper()).rounded_xl().mx_3().p_3().gap_2();
         let r = self.current();
         match self.panel.as_str() {
+            "announcement" => {
+                d = d.child(
+                    col()
+                        .id("announcement-detail")
+                        .overflow_y_scroll()
+                        .max_h(px(166.))
+                        .child(s(&r["announcement"]).to_string()),
+                )
+            }
             "search" => {
                 d = d
                     .child(self.input(7))
@@ -1761,7 +2163,7 @@ impl Pico {
                                     p.post(json!({"widget":{"kind":"contact","uid":p.uid()}}));
                                     p.panel.clear()
                                 })
-                                .child(icon(I::QrCode))
+                                .bg(self.tint()).text_color(self.accent()).rounded_xl().child(icon(I::Link))
                                 .child("我的名片"),
                             ),
                     )
@@ -1805,8 +2207,97 @@ impl Pico {
         }
         d
     }
+    fn group_picker(&self, cx: &C) -> Div {
+        let mut items = col().id("group-list").overflow_y_scroll().flex_1().gap_1();
+        let q = val(&self.fields[10], cx).to_lowercase();
+        for r in list(&self.state["rooms"])
+            .iter()
+            .filter(|r| !r["owner"].is_number())
+        {
+            let uid = self.peer(r);
+            let person = self.person(uid);
+            if !format!("{} {} {}", self.title(r), s(&person["name"]), uid)
+                .to_lowercase()
+                .contains(&q)
+            {
+                continue;
+            }
+            let checked = self.group_members.contains(&uid);
+            items = items.child(
+                tap(("friend", uid as usize), cx, move |p, _, _| {
+                    if !p.group_members.remove(&uid) {
+                        p.group_members.insert(uid);
+                    }
+                })
+                .flex_shrink_0()
+                .rounded_xl()
+                .when(checked, |b| b.bg(self.colors.pale))
+                .child(self.avatar(person, 38.))
+                .child(
+                    col()
+                        .flex_1()
+                        .child(self.titled(r))
+                        .child(self.note(format!("@{}", s(&person["name"])))),
+                )
+                .child(
+                    row()
+                        .size(px(22.))
+                        .rounded_full()
+                        .justify_center()
+                        .border_1()
+                        .border_color(self.colors.muted)
+                        .when(checked, |b| {
+                            b.bg(self.accent())
+                                .border_color(self.accent())
+                                .child(icon(I::Check).size(px(15.)).text_color(self.colors.on))
+                        }),
+                ),
+            );
+        }
+        col()
+            .w(px(396.))
+            .h_full()
+            .max_h(px(590.))
+            .p_5()
+            .bg(self.colors.base)
+            .rounded(px(24.))
+            .shadow_md()
+            .gap_3()
+            .child(
+                row()
+                    .child(heavy("创建群聊").text_lg())
+                    .child(space())
+                    .child(
+                        tap("cancel-group", cx, |p, _, _| p.group_mode = false).child(icon(I::X)),
+                    ),
+            )
+            .child(self.input(9))
+            .child(self.input(10))
+            .child(items)
+            .child(
+                tap("group", cx, |p, _, c| {
+                    if p.group_members.is_empty() || val(&p.fields[9], c).trim().is_empty() {
+                        p.notice("填写群名并勾选好友");
+                        return;
+                    }
+                    p.call(
+                        "group",
+                        json!({"title":val(&p.fields[9],c),"members":p.group_members}),
+                    );
+                })
+                .bg(self.accent())
+                .text_color(self.colors.on)
+                .rounded_xl()
+                .child(format!("创建群聊 · 已选 {}", self.group_members.len())),
+            )
+    }
     fn main_view(&self, cx: &C) -> Div {
-        let d = col().flex_1().h_full().overflow_hidden();
+        let d = col()
+            .flex_1()
+            .h_full()
+            .bg(self.paper())
+            .when(self.tab == 2, |d| d.rounded_b(px(24.)))
+            .overflow_hidden();
         if !self.viewer.is_empty()
             && let Some(pic) = self.images.get(&self.viewer)
         {
@@ -1835,7 +2326,7 @@ impl Pico {
                     ),
                 )
             }
-            return d.child(heavy("我的收藏").p_4()).child(items);
+            return d.child(items);
         }
         if self.tab == 2 {
             return d.items_center().child(
@@ -1843,45 +2334,52 @@ impl Pico {
                     .id("profile")
                     .overflow_y_scroll()
                     .h_full()
-                    .py_5()
+                    .w_full()
+                    .p_5()
                     .child(self.profile(cx).flex_shrink_0()),
             );
         }
-        if self.tab == 1 {
-            return d.items_center().justify_center().child(
-                col()
-                    .w(px(338.))
-                    .p_5()
-                    .rounded_2xl()
-                    .bg(self.paper())
-                    .gap_3()
-                    .child(heavy("新建群聊").text_lg())
-                    .child(self.input(9))
-                    .child(self.input(10))
-                    .child(
-                        tap("group", cx, |p, w, c| {
-                            let ids = val(&p.fields[10], c)
-                                .split([',', '，'])
-                                .filter_map(|s| s.trim().parse::<i64>().ok())
-                                .collect::<Vec<_>>();
-                            p.call("group", json!({"title":val(&p.fields[9],c),"members":ids}));
-                            p.tab = 0;
-                            put(&p.fields[10], String::new(), w, c)
-                        })
-                        .bg(self.tint())
-                        .child("创建群聊"),
-                    ),
-            );
+        if self.tab == 1 && self.group_mode {
+            return d
+                .p_4()
+                .items_center()
+                .justify_center()
+                .child(self.group_picker(cx));
         }
         if self.room.is_empty() {
             return d
                 .items_center()
                 .justify_center()
-                .gap_3()
-                .child(img(self.logo.clone()).size(px(62.)).rounded_xl())
-                .child(heavy("PicoChat").text_2xl())
-                .child(self.note(format!("v0.11  /  {}", env!("PICO_REV"))))
-                .child(tap("sync", cx, |p, _, _| p.sync()).child("刷新会话"));
+                .gap_4()
+                .child(img(self.colors.welcome.clone()).w(px(270.)).h(px(180.)))
+                .child(heavy("从一条消息开始").text_size(px(23.)))
+                .child(
+                    row()
+                        .child(
+                            tap("start-chat", cx, |p, w, c| {
+                                p.group_mode = false;
+                                p.tab = 1;
+                                w.focus(&p.fields[6].focus_handle(c), c)
+                            })
+                            .bg(self.accent())
+                            .text_color(self.colors.on)
+                            .rounded_full()
+                            .px_4()
+                            .py_3()
+                            .child(icon(I::MessageCirclePlus))
+                            .child("发起聊天"),
+                        )
+                        .child(
+                            tap("create-group", cx, |p, w, c| p.open_group(w, c))
+                                .bg(self.tint())
+                                .text_color(self.accent())
+                                .rounded_full()
+                                .px_4()
+                                .py_3()
+                                .child(icon(I::Users))
+                                .child("建群"),
+                        ),
+                );
         }
         let r = self.current();
         let peer = self.person(self.peer(r));
@@ -1893,12 +2391,18 @@ impl Pico {
         let head = row()
             .bg(self.paper())
             .px_4()
-            .h(px(68.))
+            .h(px(72.))
+            .border_b_1()
+            .border_color(self.colors.border)
             .flex_shrink_0()
-            .when(r["owner"].is_null(), |a| a.child(self.avatar(peer, 38.)))
+            .child(
+                tap("back", cx, |p, w, c| p.choose(String::new(), w, c))
+                    .child(icon(I::ChevronLeft)),
+            )
+            .child(self.chat_avatar(r, 45.))
             .child(
                 col()
-                    .child(heavy(self.title(r)).text_lg())
+                    .child(self.titled(r).text_size(px(16.)))
                     .child(self.note(status)),
             )
             .child(space())
@@ -1909,7 +2413,7 @@ impl Pico {
                 })
                 .child(icon(I::Search)),
             )
-            .child(tap("info", cx, |p, _, _| p.toggle("info")).child(icon(I::PanelRight)));
+            .child(tap("info", cx, |p, _, _| p.toggle("info")).child(icon(I::Ellipsis)));
         let q = if self.panel == "search" {
             val(&self.fields[7], cx).to_lowercase()
         } else {
@@ -1949,7 +2453,7 @@ impl Pico {
             time = n(&m["time"]);
             log = log.child(self.bubble(m, i, cx).flex_shrink_0())
         }
-        let mut footer = col().gap_2().flex_shrink_0().p_3();
+        let mut footer = col().gap_2().flex_shrink_0().px_4().pt_2().pb_4();
         if !self.typing.is_empty() {
             let mut live = row().w_full();
             for (uid, (draft, _)) in self.typing.iter().take(3) {
@@ -2003,12 +2507,18 @@ impl Pico {
         }
         footer = footer.child(
             row()
-                .bg(self.paper())
-                .rounded_2xl()
-                .p_2()
+                .bg(self.colors.pale)
+                .rounded_full()
+                .gap(px(2.))
+                .min_h(px(56.))
+                .p(px(6.))
                 .child(
                     tap("plus", cx, |p, _, _| p.toggle("plus"))
                         .child(icon(if self.panel == "plus" { I::X } else { I::Plus })),
+                )
+                .child(
+                    tap("emojis", cx, |p, _, _| p.toggle("emoji"))
+                        .child(img(self.colors.smile.clone()).size(px(20.))),
                 )
                 .child(
                     space().min_w_0().child(
@@ -2028,7 +2538,6 @@ impl Pico {
                             .bordered(false),
                     ),
                 )
-                .child(tap("emojis", cx, |p, _, _| p.toggle("emoji")).child(icon(I::Heart)))
                 .when(r["owner"].is_null() && r["shared"] != false, |d| {
                     d.child(
                         tap("privacy", cx, |p, _, c| {
@@ -2050,13 +2559,30 @@ impl Pico {
                 })
                 .child(
                     tap("send", cx, |p, w, c| p.send(w, c))
-                        .bg(rgb(TEAL))
-                        .text_color(rgb(0xffffff))
+                        .bg(self.accent())
+                        .text_color(self.colors.on)
                         .rounded_full()
-                        .child(icon(I::ArrowUp)),
+                        .size(px(44.))
+                        .child(icon(I::Send)),
                 ),
         );
+        let notice = s(&r["announcement"]).to_string();
         d.child(head)
+            .when(!notice.is_empty(), |d| {
+                d.child(
+                    tap("notice", cx, |p, _, _| p.toggle("announcement"))
+                        .mx_4()
+                        .mt_2()
+                        .flex_shrink_0()
+                        .rounded_xl()
+                        .bg(self.colors.pale)
+                        .text_color(self.accent())
+                        .child(icon(I::Megaphone).size(px(17.)))
+                        .child(heavy("群公告").text_sm())
+                        .child(self.note(notice).flex_1())
+                        .child(icon(I::ChevronRight)),
+                )
+            })
             .child(
                 log.with_animation(("switch", self.sequence), motion(), |d, t| {
                     d.relative()
@@ -2094,7 +2620,16 @@ mod tests {
             I::Check,
             I::Timer,
             I::ListChecks,
+            I::Keyboard,
             I::QrCode,
+            I::Megaphone,
+            I::ChevronLeft,
+            I::Monitor,
+            I::Mail,
+            I::Send,
+            I::Lock,
+            I::AtSign,
+            I::MessageCirclePlus,
         ] {
             let path = i.path();
             let bytes = gpui::AssetSource::load(&assets, &path).unwrap().unwrap();
