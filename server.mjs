@@ -39,6 +39,26 @@ const [users, rooms, messages, sessions, requests] = [
 ].map((n) => db.collection(n));
 for (const field of ["name", "email"])
   await users.createIndex({ [field]: 1 }, { unique: true });
+const governance = db.collection("governance");
+await users.createIndex(
+  { siteOwner: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { siteOwner: true },
+  },
+);
+// Upgrade installations that had a single administrator. Never guess between several.
+if (!(await users.findOne({ siteOwner: true }))) {
+  const admins = await users.find({ admin: true }).limit(2).toArray();
+  if (admins.length === 1 && !admins[0].banned)
+    await users.updateOne(
+      { _id: admins[0]._id },
+      { $set: { siteOwner: true } },
+    );
+}
+const policy = async () => (await governance.findOne({ _id: "site" })) || {};
+const bootstrap = async () =>
+  !(await users.findOne({ admin: true }, { projection: { _id: 1 } }));
 await sessions.createIndex({ expires: 1 }, { expireAfterSeconds: 0 });
 await rooms.createIndex({ members: 1 });
 await messages.createIndex({ room: 1, time: 1 });
@@ -220,6 +240,14 @@ app.use(
   rateLimit({ windowMs: 60000, limit: 8, message: { error: "请稍后再试" } }),
 );
 app.use("/api", express.json({ limit: "12mb" }));
+app.get("/api/registration", async (req, res) => {
+  res
+    .set("Cache-Control", "no-store")
+    .json({
+      testing: !!(await policy()).testing,
+      bootstrap: await bootstrap(),
+    });
+});
 app.post(
   ["/api/register", "/api/login"],
   rateLimit({ windowMs: 60000, limit: 40, message: { error: "请稍后再试" } }),
@@ -264,14 +292,27 @@ app.post(
         notes: {},
         invisible: false,
       };
-      await users.insertOne(u);
+      await ordered(async () => {
+        if (admin) {
+          check(await bootstrap(), "管理员请由站长授权");
+          u.siteOwner = true;
+        } else if ((await policy()).testing) {
+          // Keep unapproved identities out of every existing active-user lookup.
+          u.reviewAt = Date.now();
+          u.banned = true;
+        }
+        await users.insertOne(u);
+      });
+      check(!u.reviewAt, "注册申请已提交，审核通过后请登录", 403);
     } else {
       u = await users.findOne({ name });
       const key = await hash(p, u?.salt || id());
       check(
-        u && !u.banned && timingSafeEqual(key, u.password.buffer),
+        u && timingSafeEqual(key, u.password.buffer),
         "账号或密码错误，或账号已停用",
       );
+      check(!u.reviewAt, "注册申请正在审核中，请稍后登录");
+      check(!u.banned, "账号已停用");
     }
     const token = id();
     const current = await users.findOne({
@@ -313,7 +354,7 @@ async function action(op, b, u, token) {
   const target = async () => {
     check(Number.isSafeInteger(t) && uid !== t);
     const v = await users.findOne({ _id: t });
-    check(v, "找不到用户");
+    check(v && !v.reviewAt, "找不到用户");
     return v;
   };
   const room = async () => {
@@ -647,36 +688,96 @@ async function action(op, b, u, token) {
     }
     case "admin": {
       check(u.admin);
+      const owner = !!u.siteOwner;
       if (b.cmd) {
-        const v = b.cmd === "badges" && t === uid ? u : await target();
-        if (b.cmd === "ban") {
-          check(!v.admin);
-          await users.updateOne({ _id: t }, { $set: { banned: !v.banned } });
-          if (!v.banned) {
-            await sessions.deleteMany({ uid: t });
-            for (const s of sockets) if (s.uid === t) s.close(4001);
-          }
+        const cmd = b.cmd;
+        const log = { actor: uid, cmd, time: Date.now() };
+        const changes = {};
+        if (cmd === "testing") {
+          check(owner && typeof b.enabled === "boolean");
+          changes.testing = log.enabled = b.enabled;
         } else {
-          check(b.cmd === "badges", "请升级客户端管理徽章", 400);
-          const ownedBadges = checkedBadges(b.badges);
-          const wornBadges = wearing(v).filter((id) =>
-            ownedBadges.includes(id),
-          );
-          await users.updateOne(
-            { _id: t },
-            { $set: { ownedBadges, wornBadges } },
-          );
+          check(Number.isSafeInteger(t));
+          const v = await users.findOne({ _id: t });
+          check(v, "用户不存在");
+          log.target = t;
+          if (cmd === "approve" || cmd === "reject") {
+            check(v.reviewAt && !v.admin, "申请已处理");
+            const pending = { _id: t, reviewAt: v.reviewAt };
+            if (cmd === "reject") await users.deleteOne(pending);
+            else
+              await users.updateOne(pending, {
+                $unset: { reviewAt: 1, banned: 1 },
+              });
+          } else {
+            check(!v.reviewAt);
+            if (cmd === "promote" || cmd === "demote") {
+              check(owner && uid !== t && !v.siteOwner && !v.banned);
+              await users.updateOne(
+                { _id: t },
+                { $set: { admin: cmd === "promote" } },
+              );
+            } else if (cmd === "ban") {
+              check(!v.admin && !v.siteOwner);
+              log.enabled = !v.banned;
+              await users.updateOne(
+                { _id: t },
+                { $set: { banned: !v.banned } },
+              );
+              if (!v.banned) {
+                await sessions.deleteMany({ uid: t });
+                for (const s of sockets) if (s.uid === t) s.close(4001);
+              }
+            } else {
+              check(
+                cmd === "badges" && (owner || !v.admin),
+                "无权修改该用户的徽章",
+              );
+              const ownedBadges = checkedBadges(b.badges);
+              const wornBadges = wearing(v).filter((id) =>
+                ownedBadges.includes(id),
+              );
+              await users.updateOne(
+                { _id: t },
+                { $set: { ownedBadges, wornBadges } },
+              );
+            }
+            await presence(t);
+            refresh([t]);
+          }
         }
-        await presence(t);
-        refresh([t]);
+        await governance.updateOne(
+          { _id: "site" },
+          {
+            ...(cmd === "testing" ? { $set: changes } : {}),
+            $push: { events: { $each: [log], $slice: -200 } },
+          },
+          { upsert: true },
+        );
       }
+      const config = await policy();
+      const accounts = await users.find().toArray();
       return {
-        people: (await users.find().toArray()).map((v) => ({
-          ...profile(v),
-          ownedBadges: owned(v),
-          admin: v.admin,
-          banned: !!v.banned,
-        })),
+        owner,
+        testing: !!config.testing,
+        events: (config.events || []).reverse(),
+        pending: accounts
+          .filter((v) => v.reviewAt)
+          .map((v) => ({
+            uid: v._id,
+            nick: v.nick,
+            name: v.name,
+            time: v.reviewAt,
+          })),
+        people: accounts
+          .filter((v) => !v.reviewAt)
+          .map((v) => ({
+            ...profile(v),
+            ownedBadges: owned(v),
+            admin: v.admin,
+            siteOwner: !!v.siteOwner,
+            banned: !!v.banned,
+          })),
         groups: await rooms.countDocuments({ owner: { $exists: true } }),
         messages: await messages.countDocuments(),
       };

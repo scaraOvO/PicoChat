@@ -1,3 +1,4 @@
+import { Governance } from "./governance.jsx";
 import { Viewer, Mood, MoodEditor, Highlight, LiveText } from "./plus.jsx";
 import { Badges, BadgePicker } from "./badges.jsx";
 import { Commands, positionMenu } from "./commands.jsx";
@@ -247,6 +248,11 @@ function Login() {
     [show, eye] = state(false),
     [error, err] = state(""),
     [busy, wait] = state(false);
+  const [policy, rules] = state({});
+  const [submitted, submittedSet] = state(false);
+  effect(() => {
+    if (reg) fetch("/api/registration").then(r=>r.json()).then(rules).catch(()=>{});
+  }, [reg]);
   async function enter(e) {
     e.preventDefault();
     wait(true);
@@ -259,7 +265,14 @@ function Login() {
       ).token;
       location.reload();
     } catch (e) {
-      err(e.message);
+      if (reg && e.message.startsWith("注册申请已提交")) {
+        set(false);
+        submittedSet(true);
+        err("");
+      } else {
+        submittedSet(false);
+        err(e.message);
+      }
       wait(false);
     }
   }
@@ -319,6 +332,7 @@ function Login() {
                 type="button"
                 className={reg === !!i ? "current" : ""}
                 onClick={() => {
+                  submittedSet(false);
                   set(!!i);
                   err("");
                 }}
@@ -331,9 +345,10 @@ function Login() {
           {reg && field("nick", AtSign, "昵称")}
           {reg && field("email", Mail, "邮箱", "email")}
           {field("password", LockKeyhole, "密码", show ? "text" : "password")}
-          {reg && (
+          {reg && policy.testing && <small>测试模式 · 注册后需管理员审核</small>}
+          {reg && policy.bootstrap && (
             <details>
-              <summary>管理员</summary>
+              <summary>初始化站长</summary>
               <input
                 type="password"
                 name="code"
@@ -341,6 +356,7 @@ function Login() {
               />
             </details>
           )}
+          {submitted && <small role="status">申请已提交，审核通过后请登录。</small>}
           {error && <small className="danger">{error}</small>}
           <button className="primary" disabled={busy}>
             {busy ? "请稍候…" : reg ? "注册" : "登录"}
@@ -537,8 +553,6 @@ function App() {
     [writers, write] = state({}),
     [notice, tell] = state(""),
     [live, online] = state(false),
-    [admin, panel] = state(null),
-    [editing, edit] = state(null),
     [emoji, pick] = state(false);
   const cursor = useRef(),
     [home, showHome] = state(null);
@@ -1320,7 +1334,6 @@ function App() {
       const v = await api(op, data);
       if (msg) toast(msg);
       if (close) open("");
-      if (op === "admin") panel(v);
       if (op === "group") {
         const next = await api("state");
         ++seq.current;
@@ -1357,11 +1370,6 @@ function App() {
       <Icon />
     </button>
   );
-  function adminCall(cmd, uid) {
-    edit(null);
-    act("admin", { cmd, uid }, "", false);
-    open("管理后台");
-  }
   const time = (t) =>
     new Date(t).toLocaleTimeString("zh-CN", {
       hour: "2-digit",
@@ -1524,7 +1532,7 @@ function App() {
     </label>
   );
   const sheet = !windowsClient && (
-    ["个人设置", "会话设置", "群资料", "邀请成员", "创建群聊", "登录设备",
+    ["管理后台", "个人设置", "会话设置", "群资料", "邀请成员", "创建群聊", "登录设备",
      "群文件", "群公告", "邀请链接"].includes(modal) ||
     (modal === "个人主页" && home?.uid === me.uid)
   );
@@ -1571,7 +1579,7 @@ function App() {
           tab,
         )}
         <div className="grow" />
-        {me.admin && btn(ShieldCheck, "管理后台", () => adminCall())}
+        {me.admin && btn(ShieldCheck, "管理后台", () => open("管理后台"))}
         {btn(Settings, "个人设置", () => open("个人设置"))}
         <button aria-label="我的资料" onClick={() => open("个人设置")}>
           {avatar(me)}
@@ -3384,50 +3392,8 @@ function App() {
                 </button>
               </>
             )}
-            {modal === "管理后台" && admin && (
-              <>
-                <p>
-                  {admin.people.length} 位用户 · {admin.groups} 个群聊 ·{" "}
-                  {admin.messages} 条消息
-                </p>
-                {admin.people.map((u) => (
-                  <React.Fragment key={u.uid}>
-                    <div className="line">
-                      {who(u)}
-                      <button
-                        onClick={() => edit(editing === u.uid ? null : u.uid)}
-                      >
-                        徽章
-                      </button>
-                      {!u.admin && (
-                        <button onClick={() => adminCall("ban", u.uid)}>
-                          {u.banned ? "解封" : "停用"}
-                        </button>
-                      )}
-                    </div>
-                    {editing === u.uid && (
-                      <BadgePicker
-                        person={u}
-                        admin
-                        close={() => edit(null)}
-                        save={(badges) =>
-                          run(async () => {
-                            const result = await api("admin", {
-                              cmd: "badges",
-                              uid: u.uid,
-                              badges,
-                            });
-                            panel(result);
-                            edit(null);
-                            toast("徽章已更新");
-                            await sync();
-                          })
-                        }
-                      />
-                    )}
-                  </React.Fragment>
-                ))}
-              </>
+            {modal === "管理后台" && me.admin && (
+              <Governance {...{who,sync,toast}} />
             )}
             </SheetBody>
           </div>
