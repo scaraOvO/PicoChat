@@ -3,6 +3,8 @@ import { Badges } from "./badges.jsx";
 import { PlaceCard, PlacePicker } from "./places.jsx";
 import React, { useState as state, useEffect as effect, useRef } from "react";
 import {
+  Link2,
+  Check,
   Mic,
   Music,
   Contact,
@@ -523,6 +525,12 @@ export function Scan({ visit, run }) {
   );
 }
 export function Home({ pictures, p, me, avatar, room, label, add, run }) {
+  const [copied, setCopied] = state(false);
+  effect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
   const [streak, fire] = state(0),
     [qr, set] = state(),
     [counts, stats] = state([]);
@@ -551,19 +559,23 @@ export function Home({ pictures, p, me, avatar, room, label, add, run }) {
         <Mood p={p} />
       </p>
       {qr && (
-        <a
-          href={qr.url}
-          onClick={(e) => {
-            e.preventDefault();
-            run(() => navigator.clipboard.writeText(qr.url));
-          }}
-        >
+        <div className="friend-share">
           <span className="friend-qr">
             <img width="210" src={qr.qr} alt="好友码" />
           </span>
-          <br />
-          复制好友链接
-        </a>
+          <button
+            aria-live="polite"
+            onClick={() =>
+              run(async () => {
+                await navigator.clipboard.writeText(qr.url);
+                setCopied(true);
+              })
+            }
+          >
+            {copied ? <Check size={17} /> : <Link2 size={17} />}
+            {copied ? "已复制" : "复制好友链接"}
+          </button>
+        </div>
       )}
       {!room && me.uid !== p.uid && (
         <button className="primary" onClick={add}>

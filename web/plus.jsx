@@ -100,18 +100,19 @@ export function MoodEditor({ me, act }) {
           </button>
         ))}
       </div>
-      <div>
-        <select
-          aria-label="持续时间"
-          value={minutes}
-          onChange={(e) => duration(+e.target.value)}
-        >
-          {[30, 60, 240, 1440].map((t) => (
-            <option key={t} value={t}>
-              {t === 30 ? "30 分钟" : t / 60 + " 小时"}
-            </option>
-          ))}
-        </select>
+      <section className="duration" role="group" aria-label="持续时间">
+        {[30, 60, 240, 1440].map((t) => (
+          <button
+            type="button"
+            key={t}
+            aria-pressed={minutes === t}
+            onClick={() => duration(t)}
+          >
+            {t === 30 ? "30 分钟" : t / 60 + " 小时"}
+          </button>
+        ))}
+      </section>
+      <div className="mood-actions">
         <button
           onClick={() => {
             set("");

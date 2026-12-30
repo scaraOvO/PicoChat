@@ -59,8 +59,8 @@ import "./style.css";
 import "./chat-tools.css";
 import { Welcome, Scopes, EmptyList } from "./material.jsx";
 import "./material.css";
-import { GroupProfile, GroupPicker, DeviceList } from "./sheets.jsx";
-import { ChevronRight, FolderClosed, Keyboard } from "lucide-react";
+import { GroupFiles, GroupProfile, GroupPicker, DeviceList } from "./sheets.jsx";
+import { Megaphone, ChevronRight, FolderClosed, Keyboard } from "lucide-react";
 import "./sheets.css";
 const windowsClient = new URLSearchParams(location.search).has("windows");
 if (windowsClient) document.body.className = "win";
@@ -528,7 +528,7 @@ function App() {
   const [s, set] = state(null),
     [rid, select] = state(""),
     [rows, hist] = state([]),
-    [modal, open] = state(""),
+    [modal, setModal] = state(""),
     [found, find] = state(null),
     [tab, contacts] = state(false),
     [scope, setScope] = state(0),
@@ -542,6 +542,28 @@ function App() {
     [emoji, pick] = state(false);
   const cursor = useRef(),
     [home, showHome] = state(null);
+  const parents = useRef([]);
+  function open(next) {
+    if (!next || windowsClient) parents.current = [];
+    else if (next !== modal) {
+      if (["个人设置", "会话设置", "群资料", "个人主页"].includes(modal)) {
+        const body = menu.current?.querySelector(".sheet-body") || menu.current;
+        parents.current.push({ modal, tools, home, offset: body?.scrollTop || 0 });
+      } else parents.current = [];
+    }
+    setModal(next);
+  }
+  function goBack() {
+    const prev = parents.current.pop();
+    if (!prev) return open("");
+    extra(prev.tools);
+    showHome(prev.home);
+    setModal(prev.modal);
+    requestAnimationFrame(() => {
+      const body = menu.current?.querySelector(".sheet-body") || menu.current;
+      if (body) body.scrollTop = prev.offset;
+    });
+  }
   function visit(uid, pending) {
     run(async () => {
       const profile =
@@ -884,7 +906,7 @@ function App() {
     function keys(e) {
       if (!s || e.isComposing || slide) return;
       if (e.key === "Escape") {
-        if (modal) open("");
+        if (modal) goBack();
         else if (picked.length) pickIDs([]);
         else if (emoji) pick(false);
         else if (filter.show) search({});
@@ -1501,6 +1523,12 @@ function App() {
       {title}
     </label>
   );
+  const sheet = !windowsClient && (
+    ["个人设置", "会话设置", "群资料", "邀请成员", "创建群聊", "登录设备",
+     "群文件", "群公告", "邀请链接"].includes(modal) ||
+    (modal === "个人主页" && home?.uid === me.uid)
+  );
+  const SheetBody = sheet ? "div" : React.Fragment;
   const threads = rooms
     .filter(
       (x) =>
@@ -1655,8 +1683,8 @@ function App() {
               avatar(peer(x))
             )}
             <div className="grow">
-              <b>
-                {title(x)}
+              <b className="chat-name">
+                <span>{title(x)}</span>
                 {!x.title && <Badges person={peer(x)} />}
               </b>
               <small>
@@ -1776,8 +1804,8 @@ function App() {
                   r.title ? open("会话设置") : visit(peer(r).uid)
                 }
               >
-                <b>
-                  {title(r)}
+                <b className="chat-name">
+                  <span>{title(r)}</span>
                   {!r.title && <Badges person={peer(r)} />}
                 </b>
                 <small>
@@ -1801,7 +1829,11 @@ function App() {
             {!windowsClient && r.wallOffer && r.wallOffer.from !== me.uid && (
               <WallInvite room={r} act={act} />
             )}
-            {r.announcement && <div className="strip">📢 {r.announcement}</div>}
+            {r.announcement && (windowsClient ? <div className="strip">📢 {r.announcement}</div> :
+              <button className="notice-bar" onClick={() => open("群公告")}>
+                <Megaphone size={17} /><b>群公告</b><span>{r.announcement}</span><ChevronRight size={16} />
+              </button>
+            )}
             {rows
               .filter((m) => m.pinned)
               .map((m) => (
@@ -2411,19 +2443,7 @@ function App() {
                   : "modal"
             }
             key={modal}
-            data-sheet={
-              !windowsClient &&
-              [
-                "个人设置",
-                "会话设置",
-                "群资料",
-                "邀请成员",
-                "创建群聊",
-                "登录设备",
-              ].includes(modal)
-                ? modal
-                : undefined
-            }
+            data-sheet={sheet ? modal : undefined}
             ref={menu}
             role={modal === "消息" ? "group" : undefined}
             aria-label={modal === "消息" ? "消息操作菜单" : undefined}
@@ -2433,9 +2453,18 @@ function App() {
           >
             {modal !== "消息" && (
               <header>
+                {!!parents.current.length && btn(ChevronLeft, "返回上一级", goBack)}
                 <h2>{modal}</h2>
                 {btn(X, "关闭", () => open(""))}
               </header>
+            )}
+            <SheetBody {...(sheet ? { className: "sheet-body" } : {})}>
+            {modal === "群文件" && r?.title && <GroupFiles key={rid} room={rid} label={label} run={run} />}
+            {modal === "群公告" && r?.title && (
+              <article className="notice-detail">
+                <strong><Megaphone size={17} />{r.title}</strong>
+                <p>{r.announcement || "暂无公告"}</p>
+              </article>
             )}
             {modal === "发送附件" && (
               <Files
@@ -2928,6 +2957,7 @@ function App() {
                     </button>
                     <button
                       onClick={() => {
+                        if (!windowsClient) return open("群文件");
                         search({ files: true, show: true });
                         open("");
                       }}
@@ -3399,6 +3429,7 @@ function App() {
                 ))}
               </>
             )}
+            </SheetBody>
           </div>
         </div>
       )}

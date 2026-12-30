@@ -1,3 +1,12 @@
+import { api } from "./api.js";
+import {
+  Download,
+  FileText,
+  FileImage,
+  FileVideo,
+  FileAudio,
+  FolderOpen,
+} from "lucide-react";
 import React, { useEffect, useState } from "react";
 import {
   Monitor,
@@ -371,5 +380,111 @@ export function GroupProfile({
         </>
       )}
     </div>
+  );
+}
+
+async function downloadFile(room, file) {
+  const { data } = await api("download", { room, key: file.key });
+  const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(
+    new Blob([bytes], { type: "application/octet-stream" }),
+  );
+  a.download = file.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+function FileRow({ row: { file, time, from }, room, label, run }) {
+  const [busy, setBusy] = useState(false);
+  const Icon =
+    { image: FileImage, video: FileVideo, audio: FileAudio }[
+      file.mime.split("/")[0]
+    ] || FileText;
+  const size =
+    file.size < 1024
+      ? file.size + " B"
+      : file.size < 1048576
+        ? Math.ceil(file.size / 1024) + " KB"
+        : (file.size / 1048576).toFixed(1) + " MB";
+  return (
+    <li>
+      <Icon size={20} />
+      <div>
+        <b title={file.name}>{file.name}</b>
+        <small>
+          {label(from)} · {size} ·{" "}
+          {new Date(time).toLocaleString("zh-CN", {
+            dateStyle: "short",
+            timeStyle: "short",
+          })}
+        </small>
+      </div>
+      <button
+        disabled={busy}
+        title={"下载 " + file.name}
+        onClick={() =>
+          run(async () => {
+            setBusy(true);
+            try {
+              await downloadFile(room, file);
+            } finally {
+              setBusy(false);
+            }
+          })
+        }
+      >
+        {busy ? "…" : <Download size={18} />}
+      </button>
+    </li>
+  );
+}
+export function GroupFiles({ room, label, run }) {
+  const [rows, setRows] = useState([]),
+    [more, setMore] = useState(true),
+    [loading, setLoading] = useState(true),
+    [error, setError] = useState("");
+  async function load() {
+    const last = rows.at(-1);
+    setLoading(true);
+    setError("");
+    try {
+      const result = await api("groupFiles", {
+        room,
+        before: last?.time,
+        beforeId: last?._id,
+      });
+      setRows((prev) => prev.concat(result.rows));
+      setMore(result.more);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+  useEffect(() => {
+    load();
+  }, []);
+  return (
+    <section className="group-files">
+      <ul>
+        {rows.map((row) => (
+          <FileRow key={row._id} {...{ row, room, label, run }} />
+        ))}
+      </ul>
+      {loading && <p role="status">正在加载…</p>}
+      {error && <p role="alert">{error}</p>}
+      {!loading && more && (
+        <button className="link" onClick={load}>
+          {error ? "重试" : "加载更多"}
+        </button>
+      )}
+      {!more && !rows.length && (
+        <p>
+          <FolderOpen />
+          暂无群文件
+        </p>
+      )}
+    </section>
   );
 }

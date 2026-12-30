@@ -523,6 +523,30 @@ export async function features({
       return m;
     };
     switch (op) {
+      case "groupFiles": {
+        check(!!r.owner);
+        const filter = {
+          ...visible(uid, rid),
+          "file.key": { $exists: true },
+          "file.sticker": { $ne: true },
+          box: { $exists: false },
+          burn: { $ne: true },
+          recalled: { $ne: true },
+        };
+        if (b.before != null) {
+          check(Number.isSafeInteger(b.before));
+          filter.$or = [
+            { time: { $lt: b.before } },
+            { time: b.before, _id: { $lt: str(b.beforeId, 100) } },
+          ];
+        }
+        const rows = await messages
+          .find(filter, { projection: { file: 1, time: 1, from: 1 } })
+          .sort({ time: -1, _id: -1 })
+          .limit(41)
+          .toArray();
+        return { rows: rows.slice(0, 40), more: rows.length > 40 };
+      }
       case "album": {
         check(!r.owner);
         const rows = await messages

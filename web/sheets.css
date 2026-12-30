@@ -2,6 +2,7 @@
 body:not(.win)
   :is(
     aside,
+    .sheet-body,
     .modal,
     .stream,
     .pick-list,
@@ -16,6 +17,7 @@ body:not(.win)
   body:not(.win)
     :is(
       aside,
+      .sheet-body,
       .modal,
       .stream,
       .pick-list,
@@ -67,7 +69,10 @@ body:not(.win) .veil .modal[data-sheet] {
   --pad: clamp(14px, 3vw, 23px);
   width: min(514px, 94vw);
   max-height: 90dvh;
-  padding: 0 var(--pad) var(--pad);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
   border-radius: 24px;
   isolation: isolate;
   overscroll-behavior: contain;
@@ -79,12 +84,16 @@ body:not(.win) .veil .modal[data-sheet] {
   position: sticky;
   top: 0;
   z-index: 2;
-  margin: 0 calc(-1 * var(--pad)) 16px;
+  margin: 0;
+  flex: none;
+  gap: 10px;
   padding: 13px var(--pad);
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
 .modal[data-sheet] > header h2 {
+  margin: 0;
+  flex: 1;
   font-size: 19px;
   line-height: 1.4;
   font-weight: 650;
@@ -216,7 +225,7 @@ body:not(.win) .veil .modal.preferences[data-sheet] {
 .modal[data-sheet] .wall-editor .wall-remove {
   color: var(--muted);
 }
-.modal[data-sheet="会话设置"] > button {
+.modal[data-sheet="会话设置"] > .sheet-body > button {
   display: flex;
   justify-content: flex-start;
   width: 100%;
@@ -227,21 +236,24 @@ body:not(.win) .veil .modal.preferences[data-sheet] {
   font-weight: 500;
   color: inherit;
 }
-.modal[data-sheet="会话设置"] > button svg {
+.modal[data-sheet="会话设置"] > .sheet-body > button svg {
   width: 18px;
   height: 18px;
   color: var(--a);
 }
-.modal[data-sheet="会话设置"] > button svg:last-child {
+.modal[data-sheet="会话设置"] > .sheet-body > button svg:last-child {
   margin-left: auto;
   color: var(--muted);
   width: 16px;
 }
-.modal[data-sheet="会话设置"] > button.danger {
+.modal[data-sheet="会话设置"] > .sheet-body > button.danger {
   color: #d84650;
   justify-content: center;
 }
-[data-theme="dark"] .modal[data-sheet="会话设置"] > button.danger {
+[data-theme="dark"]
+  .modal[data-sheet="会话设置"]
+  > .sheet-body
+  > button.danger {
   color: #ff9296;
 }
 .modal[data-sheet] .roster button {
@@ -672,4 +684,180 @@ body:not(.win) .veil .modal.preferences[data-sheet] {
   .pick-list {
     max-height: 43dvh;
   }
+}
+
+.sheet-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0 4px 10px;
+  padding: 16px calc(var(--pad) - 4px) calc(var(--pad) - 10px);
+}
+.preferences .sheet-body {
+  padding: 0;
+}
+.modal > header h2 {
+  flex: 1;
+}
+body:not(.win) :is(.thread .grow, .chat .details) b.chat-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  line-height: 1.4;
+}
+.chat-name > span:first-child,
+.notice-bar span,
+.group-files li b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-name .insignia {
+  flex: none;
+  vertical-align: initial;
+}
+.chat-name .insignia img {
+  width: 1em;
+  height: 1em;
+  min-width: 0;
+  min-height: 0;
+}
+.friend-share {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+}
+.home h2 {
+  color: var(--ink);
+}
+.friend-share button,
+.group-files li button,
+.mood-actions button:last-child {
+  background: var(--light);
+  color: var(--a);
+  border-radius: 12px;
+  padding: 10px 16px;
+  gap: 7px;
+}
+.friend-share button {
+  min-width: 160px;
+  justify-content: center;
+  display: inline-flex;
+  align-items: center;
+  font-weight: 600;
+}
+.friend-share button:hover,
+.group-files li button:hover,
+.mood-editor .mood-actions button:last-child {
+  background: var(--a);
+  color: var(--on, white);
+}
+.mood-editor .duration {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  background: var(--panel);
+  padding: 3px;
+  border-radius: 12px;
+  margin: 6px 0 10px;
+}
+.duration button {
+  font-size: 12px;
+  padding: 8px 0;
+  border-radius: 10px;
+  justify-content: center;
+  color: var(--muted);
+}
+.duration button[aria-pressed="true"] {
+  background: var(--light);
+  color: var(--a);
+  font-weight: 650;
+}
+.mood-actions {
+  justify-content: flex-end;
+  gap: 10px;
+}
+.chat .notice-bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: none;
+  max-width: 100%;
+  margin: 8px 14px;
+  padding: 9px 13px;
+  background: color-mix(in srgb, var(--a) 8%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--a) 14%, transparent);
+  color: var(--a);
+  font-size: 13px;
+  border-radius: 14px;
+  text-align: left;
+  transition: background 0.16s ease;
+}
+.chat .notice-bar:hover {
+  background: var(--light);
+}
+.notice-bar :is(svg, b) {
+  flex: none;
+}
+.notice-bar span {
+  flex: 1;
+  color: var(--ink);
+  border-left: 1px solid var(--border);
+  padding-left: 10px;
+}
+.notice-detail strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--a);
+}
+.notice-detail {
+  overflow-wrap: anywhere;
+}
+.notice-detail p {
+  white-space: pre-wrap;
+  line-height: 1.8;
+  font-size: 15px;
+  margin-bottom: 4px;
+}
+.group-files ul {
+  margin: 0;
+  padding: 0;
+}
+.group-files li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+}
+.group-files li + li {
+  border-top: 1px solid var(--border);
+}
+.group-files li > svg {
+  background: var(--pale);
+  color: var(--a);
+  padding: 10px;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+}
+.group-files li button {
+  padding: 10px;
+}
+.group-files small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.group-files p {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--muted);
 }
