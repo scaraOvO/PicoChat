@@ -861,3 +861,15 @@ body:not(.win) :is(.thread .grow, .chat .details) b.chat-name {
   padding: 24px;
   color: var(--muted);
 }
+
+/* Prevent focus zoom in mobile Safari without restricting pinch zoom. */
+@media (max-width: 800px), (any-pointer: coarse) {
+  body:not(.win) :is(
+    input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]),
+    textarea,
+    select,
+    [contenteditable="true"]
+  ) {
+    font-size: 16px !important;
+  }
+}
