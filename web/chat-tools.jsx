@@ -67,7 +67,7 @@ export function WallInvite({ room, act }) {
     </div>
   );
 }
-export function WallEditor({ room, me, act, run, wall }) {
+export function WallEditor({ room, me, act, run, wall, remove }) {
   const [busy, set] = useState(false);
   const id = room.room,
     offer = room.wallOffer;
@@ -119,7 +119,7 @@ export function WallEditor({ room, me, act, run, wall }) {
       {wall?.url && <img alt="当前背景" src={wall.url} />}
       <label>
         <ImagePlus size={18} />
-        {busy ? "处理中…" : "上传背景"}
+        {busy ? "处理中…" : room.wallpaper ? "更换背景图片" : "上传背景图片"}
         <input
           type="file"
           hidden
@@ -128,6 +128,11 @@ export function WallEditor({ room, me, act, run, wall }) {
           onChange={change}
         />
       </label>
+      {room.wallpaper && (
+        <button className="wall-remove" disabled={busy} onClick={remove}>
+          移除图片
+        </button>
+      )}
       {!room.title && room.wallpaper && !offer && (
         <button disabled={busy} onClick={() => update("offer", room.wallpaper)}>
           <Send size={16} />

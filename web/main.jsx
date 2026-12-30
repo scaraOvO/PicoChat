@@ -59,6 +59,9 @@ import "./style.css";
 import "./chat-tools.css";
 import { Welcome, Scopes, EmptyList } from "./material.jsx";
 import "./material.css";
+import { GroupProfile, GroupPicker, DeviceList } from "./sheets.jsx";
+import { ChevronRight, FolderClosed, Keyboard } from "lucide-react";
+import "./sheets.css";
 const windowsClient = new URLSearchParams(location.search).has("windows");
 if (windowsClient) document.body.className = "win";
 function Logo() {
@@ -1482,7 +1485,14 @@ function App() {
       toast("已完成");
     });
   const toggle = (key, title, defaultOn = false) => (
-    <label className="line">
+    <label className={windowsClient ? "line" : "room-switch"}>
+      {!windowsClient &&
+        {
+          pin: <PinMark />,
+          quiet: <SilentMark />,
+          hidden: <EyeOff />,
+          typing: <Keyboard />,
+        }[key]}
       <input
         type="checkbox"
         checked={r.pref?.[key] ?? defaultOn}
@@ -1890,7 +1900,9 @@ function App() {
                       backgroundSize: "cover",
                       backgroundPosition: "center",
                     }
-                  : { backgroundColor: r.pref?.background || undefined }
+                  : windowsClient
+                    ? { backgroundColor: r.pref?.background || undefined }
+                    : undefined
               }
               data-wall={wall?.url ? "true" : undefined}
             >
@@ -2398,6 +2410,20 @@ function App() {
                   ? "modal preferences"
                   : "modal"
             }
+            key={modal}
+            data-sheet={
+              !windowsClient &&
+              [
+                "个人设置",
+                "会话设置",
+                "群资料",
+                "邀请成员",
+                "创建群聊",
+                "登录设备",
+              ].includes(modal)
+                ? modal
+                : undefined
+            }
             ref={menu}
             role={modal === "消息" ? "group" : undefined}
             aria-label={modal === "消息" ? "消息操作菜单" : undefined}
@@ -2806,7 +2832,17 @@ function App() {
                   {x ? label(x) : "所有人"}
                 </button>
               ))}
-            {modal === "邀请成员" && can && (
+            {!windowsClient && modal === "邀请成员" && can && (
+              <GroupPicker
+                key={rid}
+                {...{ friends, name, who }}
+                room={r}
+                submit={(members) =>
+                  act("manage", { room: rid, cmd: "invite", members }, "已邀请")
+                }
+              />
+            )}
+            {windowsClient && modal === "邀请成员" && can && (
               <InvitePicker
                 {...{ friends, r, name, who }}
                 submit={(members) =>
@@ -2837,7 +2873,7 @@ function App() {
                     )}
                   </div>
                 )}
-                <div className="actions">
+                <div className={windowsClient ? "actions" : "room-options"}>
                   {!r.title && (
                     <button onClick={() => visit(peer(r).uid)}>
                       个人主页 · 互动统计
@@ -2847,23 +2883,23 @@ function App() {
                   {toggle("quiet", "免打扰")}
                   {toggle("hidden", "隐藏")}
                   {!r.title && toggle("typing", "打字机", true)}
-                  <label>
-                    背景{" "}
-                    <input
-                      type="color"
-                      defaultValue={r.pref?.background || "#edf4f1"}
-                      onBlur={(e) => {
-                        if (
-                          windowsClient ||
-                          e.target.value !== e.target.defaultValue
-                        )
-                          preference({ background: e.target.value });
-                      }}
-                    />
-                  </label>
-                  <button onClick={() => preference({ background: "" })}>
-                    重置背景
-                  </button>
+                  {windowsClient && (
+                    <>
+                      <label>
+                        背景
+                        <input
+                          type="color"
+                          defaultValue={r.pref?.background || "#edf4f1"}
+                          onBlur={(e) =>
+                            preference({ background: e.target.value })
+                          }
+                        />
+                      </label>
+                      <button onClick={() => preference({ background: "" })}>
+                        重置背景
+                      </button>
+                    </>
+                  )}
                 </div>
                 {!windowsClient && (
                   <WallEditor
@@ -2872,6 +2908,7 @@ function App() {
                     act={act}
                     run={run}
                     wall={wall}
+                    remove={() => preference({ background: "" })}
                   />
                 )}
                 {r.title ? (
@@ -2883,7 +2920,11 @@ function App() {
                         open("群资料");
                       }}
                     >
-                      群资料与管理 · {r.waiting?.length || 0} 条申请
+                      {!windowsClient && <Users />}群资料与管理
+                      {(windowsClient || !!r.waiting?.length) && (
+                        <> · {r.waiting?.length || 0} 条申请</>
+                      )}
+                      {!windowsClient && <ChevronRight />}
                     </button>
                     <button
                       onClick={() => {
@@ -2891,7 +2932,8 @@ function App() {
                         open("");
                       }}
                     >
-                      群文件
+                      {!windowsClient && <FolderClosed />}群文件
+                      {!windowsClient && <ChevronRight />}
                     </button>
                   </>
                 ) : (
@@ -2915,7 +2957,36 @@ function App() {
                 )}
               </>
             )}
-            {modal === "群资料" && r && (
+            {!windowsClient && modal === "群资料" && r && (
+              <GroupProfile
+                key={rid}
+                {...{
+                  r,
+                  me,
+                  can,
+                  owner,
+                  editGroup,
+                  form,
+                  upload,
+                  tools,
+                  user,
+                  avatar,
+                  label,
+                }}
+                invite={() =>
+                  run(async () => {
+                    extra(
+                      await api("inviteLink", {
+                        room: rid,
+                        base: location.origin,
+                      }),
+                    );
+                    open("邀请链接");
+                  })
+                }
+              />
+            )}
+            {windowsClient && modal === "群资料" && r && (
               <>
                 {r.avatar && <img width="64" src={r.avatar} />}
                 <p>{r.intro}</p>
@@ -3070,7 +3141,14 @@ function App() {
               </center>
             )}
             {modal === "个人设置" && personalSettings()}
-            {modal === "登录设备" &&
+            {!windowsClient && modal === "登录设备" && (
+              <DeviceList
+                devices={tools.devices}
+                revoke={(device) => act("revoke", { device }, "已退出")}
+              />
+            )}
+            {windowsClient &&
+              modal === "登录设备" &&
               tools.devices?.map((x) => (
                 <div className="line" key={x.id}>
                   <small>
@@ -3170,7 +3248,13 @@ function App() {
                   </button>
                 </div>
               ))}
-            {modal === "创建群聊" && (
+            {!windowsClient && modal === "创建群聊" && (
+              <GroupPicker
+                {...{ friends, name, who }}
+                submit={(members, title) => act("group", { title, members })}
+              />
+            )}
+            {windowsClient && modal === "创建群聊" && (
               <form
                 onSubmit={form((d, f) =>
                   act("group", {

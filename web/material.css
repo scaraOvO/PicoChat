@@ -132,16 +132,8 @@ body:not(.win) .scopes {
   color: var(--a);
   font-weight: 650;
 }
-.scopes [aria-pressed="true"]::before {
-  content: "✓";
-  margin-right: 2px;
-}
-@container (max-width:290px) {
-  .scopes [aria-pressed="true"]::before {
-    display: none;
-  }
-}
 body:not(.win) .thread {
+  isolation: isolate;
   border-radius: 21px;
   padding: 14px 13px;
   min-height: 78px;
@@ -161,17 +153,27 @@ body:not(.win) .thread:not(.chosen).pinned {
 body:not(.win) .thread:not(.chosen):hover {
   background: var(--pale);
 }
-body:not(.win) .thread[data-online]:before {
+/* Anchor presence to the photo, below the sticky list header. */
+body:not(.win) .thread[data-online] > .avatar {
+  position: relative;
+  overflow: visible;
+}
+body:not(.win) .thread[data-online] > .avatar img {
+  border-radius: inherit;
+  min-width: 0;
+  min-height: 0;
+}
+body:not(.win) .thread[data-online] > .avatar::after {
   content: "";
   position: absolute;
-  left: 46px;
-  top: calc(50% + 10px);
+  right: -1px;
+  bottom: -1px;
   width: 10px;
   height: 10px;
   background: #24b776;
   border: 2px solid var(--bg);
   border-radius: 50%;
-  z-index: 1;
+  pointer-events: none;
 }
 body:not(.win) .thread small {
   color: var(--muted);
@@ -193,10 +195,6 @@ body:not(.win) .thread .grow b {
 [data-dense="true"] body:not(.win) .thread > .avatar {
   width: 36px;
   height: 36px;
-}
-[data-dense="true"] body:not(.win) .thread[data-online]:before {
-  left: 38px;
-  top: calc(50% + 6px);
 }
 body:not(.win) .chat {
   background: var(--panel);
