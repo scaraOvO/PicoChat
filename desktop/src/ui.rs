@@ -1,3 +1,5 @@
+mod tools;
+use crate::audio::Action;
 use crate::design::{Palette, Preferences, TONES};
 use crate::net::{self, Event};
 use gpui::{prelude::*, *};
@@ -108,6 +110,8 @@ fn val(f: &Field, cx: &App) -> String {
 }
 pub struct Pico {
     tx: net::Network,
+    tools: tools::Tools,
+    audio: std::sync::mpsc::Sender<Action>,
     fields: Vec<Field>,
     state: V,
     room: String,
@@ -153,7 +157,7 @@ pub struct Pico {
 }
 impl Pico {
     pub fn new(w: &mut Window, cx: &mut C) -> Self {
-        let (tx, events) = net::start();
+        let (tx, events, audio) = net::start();
         let fields: Vec<Field> = [
             "用户名",
             "密码 · 至少 8 位",
@@ -163,17 +167,36 @@ impl Pico {
             "输入消息",
             "用户名或 UID",
             "搜索聊天记录",
-            "设置 1 小时状态",
+            "自定义状态",
             "群名称",
             "搜索好友",
             "签名",
             "写下共同回忆",
             "待办用逗号分隔，倒计时填写标题",
             "分钟",
+            "当前密码",
+            "新密码 · 至少 8 位",
+            "确认新密码",
+            "应用锁密码 · 至少 6 位",
+            "城市或纬度,经度",
+            "投票主题",
+            "选项，用逗号分隔",
+            "群名称",
+            "简介",
+            "群公告",
+            "延迟分钟数",
+            "地点名称",
+            "天气描述（可手填）",
         ]
         .iter()
         .enumerate()
-        .map(|(i, p)| cx.new(|cx| InputState::new(w, cx).placeholder(*p).masked(i == 1)))
+        .map(|(i, p)| {
+            cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder(*p)
+                    .masked(i == 1 || (15..=18).contains(&i))
+            })
+        })
         .collect();
         let mut prev = 0..0;
         cx.observe(&fields[5], move |this: &mut Self, field, c| {
@@ -233,7 +256,31 @@ impl Pico {
                         if tick % 45 == 0 && p.login {
                             p.sync()
                         }
-                        if p.login && w.is_window_active() {
+                        if p.login
+                            && p.tools.pin_enabled
+                            && !w.is_window_active()
+                            && !p.tools.locked
+                        {
+                            p.tools.locked = true;
+                            let _ = p.audio.send(Action::Cancel);
+                            let _ = p.audio.send(Action::Stop);
+                            p.tools.playing.clear();
+                            p.tools.recording = None;
+                            put(&p.fields[18], String::new(), w, cx);
+                            cx.notify()
+                        }
+                        if p.tools.recording.is_some_and(|at| {
+                            at.elapsed().as_secs() >= 60
+                                || p.panel != "语音"
+                                || p.tab != 0
+                                || !w.is_window_active()
+                        }) {
+                            p.tools.recording = None;
+                            let _ = p.audio.send(Action::Cancel);
+                            p.notice("录音已取消");
+                            cx.notify()
+                        }
+                        if p.login && !p.tools.locked && w.is_window_active() {
                             p.read()
                         }
                         if !p.toast.is_empty() && Instant::now() > p.until {
@@ -291,6 +338,11 @@ impl Pico {
             group_mode: false,
             group_members: HashSet::new(),
             tx,
+            audio,
+            tools: tools::Tools {
+                mood: 60,
+                ..Default::default()
+            },
             fields,
             state: V::Null,
             room: String::new(),
@@ -372,7 +424,10 @@ impl Pico {
         )
     }
     fn mood(&self, w: &mut Window, cx: &mut C) {
-        self.call("mood", json!({"text":val(&self.fields[8],cx),"minutes":60}));
+        self.call(
+            "mood",
+            json!({"text":val(&self.fields[8],cx),"minutes":self.tools.mood}),
+        );
         put(&self.fields[8], String::new(), w, cx)
     }
     fn sync(&mut self) {
@@ -454,6 +509,7 @@ impl Pico {
         }
         self.viewer.clear();
         self.room = id;
+        self.reset_chat();
         self.rows.clear();
         self.images.retain(|k, _| k.starts_with("/avatar/"));
         self.requested.retain(|k| k.starts_with("/avatar/"));
@@ -476,6 +532,7 @@ impl Pico {
         put(&self.fields[7], String::new(), w, cx);
         if !self.room.is_empty() {
             self.history();
+            self.wall_image();
             w.focus(&self.fields[5].focus_handle(cx), cx)
         }
     }
@@ -528,6 +585,28 @@ impl Pico {
             self.edit = V::Null
         } else {
             let mut body = json!({"text":text});
+            if self.tools.spoiler {
+                body["spoiler"] = json!(true);
+                self.tools.spoiler = false
+            }
+            if self.tools.due > 0 {
+                if stamp() >= self.tools.due {
+                    self.notice("定时时间已过，请重新选择");
+                    return;
+                }
+                body["due"] = json!(self.tools.due);
+                self.tools.due = 0;
+            }
+            if !self.tools.mentions.is_empty() {
+                body["mentions"] = json!(
+                    self.tools
+                        .mentions
+                        .iter()
+                        .filter(|&&id| text.contains(&format!("@{}", s(&self.person(id)["nick"]))))
+                        .collect::<Vec<_>>()
+                );
+                self.tools.mentions.clear()
+            }
             if !self.reply.is_null() {
                 body["reply"] = self.reply["_id"].clone()
             }
@@ -548,6 +627,7 @@ impl Pico {
                 w.set_window_title("PicoChat");
 
                 self.choose(String::new(), w, cx);
+                self.tools=tools::Tools{mood:60,..Default::default()};
                 self.login = false;
                 self.busy = false;
                 self.online = false;
@@ -577,6 +657,7 @@ impl Pico {
                 }
             }
             Event::Live(v) => {
+                self.live_tools(&v,w);
                 self.online = true;
                 if v["type"] == "typing" {
                     if v["room"] == self.room {
@@ -593,6 +674,7 @@ impl Pico {
                 }
             }
             Event::Fail(op, b, error) => {
+                if matches!(op,"audio"|"play"){self.tools.playing.clear();self.tools.recording=None;}
                 if matches!(op, "state" | "login" | "register") {
                     self.busy = false
                 }
@@ -612,7 +694,7 @@ impl Pico {
                     Ok(image::ImageFormat::Png) => ImageFormat::Png,
                     _ => return,
                 };
-                if self.login && (id.starts_with("/avatar/") || self.rows.iter().any(|m| m["file"]["key"] == id)) {
+                if self.login && (id.starts_with("/avatar/") || self.current()["wallpaper"]==id || self.rows.iter().any(|m| m["file"]["key"] == id)) {
                     self.images.insert(id, Arc::new(Image::from_bytes(format, bytes)));
                 }
             }
@@ -625,7 +707,13 @@ impl Pico {
                 }
                 "state" => {
                     self.busy = false;
+                    let first=self.uid()==0;
                     self.state = v;
+                    if first{
+                        self.tools.pin_enabled=self.pin().is_some_and(|k|!matches!(k.get_password(),Err(keyring::Error::NoEntry)));
+                        self.tools.locked=self.tools.pin_enabled;
+                    }
+                    self.wall_image();
 
                     let unread = list(&self.state["rooms"])
                         .iter()
@@ -709,14 +797,17 @@ impl Pico {
                 }
                 "find" => self.found = v,
                 "favorites" => self.saved = v,
+                "audioFinished"=>if b==self.tools.playing {self.tools.playing.clear()},
+                "devices"|"scheduled"|"revoke"|"cancel"|"groupInfo"|"password"|"wearBadges"|"groupEdit"|"inviteLink"|"groupFiles"|"import"|"avatarUpload"|"wallUpload"|"weather"|"geocode"|"recorded"|"musicUpload"|"voiceUpload"|"play"|"groupAvatar"=>self.tool_event(op,b,v,w,cx),
                 "notice" => self.notice(s(&v)),
                 "request" => {
                     self.found = V::Null;
                     self.notice("好友申请已发送")
                 }
+                "clear"=>{self.rows.clear();self.version=V::Null;self.sync()},
                 "history" | "ack" => {}
                 _ => {
-                    if op == "send" && b["room"] == self.room {
+                    if op == "send" && b["due"].is_number() { self.notice("已加入待发送") } else if op == "send" && b["room"] == self.room {
                         self.scroll.scroll_to_bottom()
                     }
                     self.sync()
@@ -1289,7 +1380,10 @@ impl Render for Pico {
             .text_size(px(15.))
             .relative()
             .capture_key_down(cx.listener(|p, event: &KeyDownEvent, w, c| {
-                if !p.login {
+                if !p.login
+                    || p.tools.locked
+                    || (p.tools.recording.is_some() && event.keystroke.key != "escape")
+                {
                     return;
                 }
                 let k = &event.keystroke;
@@ -1315,7 +1409,7 @@ impl Render for Pico {
                         } else if !p.menu.is_empty() {
                             p.menu.clear()
                         } else if !p.panel.is_empty() {
-                            p.panel.clear()
+                            p.back_tool()
                         } else if p.tab == 2 {
                             p.tab = 0;
                         } else if !p.selected.is_empty() {
@@ -1331,14 +1425,18 @@ impl Render for Pico {
                 c.stop_propagation();
                 c.notify()
             }));
-        let body = if !self.login {
+        let body = if self.tools.locked {
+            self.lock_screen(cx)
+        } else if !self.login {
             self.login_page(cx, size.height < px(640.))
         } else if self.tab == 2 {
-            let saved = self.panel == "favorites";
-            let title = if saved {
+            let saved = !matches!(self.panel.as_str(), "" | "qr");
+            let title = if !saved {
+                "个人设置"
+            } else if self.panel == "favorites" {
                 "我的收藏"
             } else {
-                "个人设置"
+                self.panel.as_str()
             };
             col()
                 .size_full()
@@ -1368,7 +1466,7 @@ impl Render for Pico {
                                             .child(icon(I::ChevronLeft)),
                                     )
                                 })
-                                .child(heavy(title).text_lg())
+                                .child(heavy(title.to_string()).text_lg())
                                 .child(space())
                                 .child(
                                     tap("settings-close", cx, |p, _, _| {
@@ -1471,6 +1569,21 @@ impl Pico {
             .border_1()
             .border_color(self.tint());
         match s(&a["kind"]) {
+            "voice" | "music" => d.child(self.playback(m, i, cx)),
+            "location" => {
+                let url = format!("https://maps.apple.com/?ll={},{}", a["lat"], a["lon"]);
+                d.child(
+                    tap(("map", i), cx, move |_, _, c| c.open_url(&url))
+                        .child(icon(I::MapPin))
+                        .child(heavy(title)),
+                )
+                .child(self.note(format!("{}, {}", a["lat"], a["lon"])))
+            }
+            "weather" => d
+                .bg(self.colors.pale)
+                .child(row().child(icon(I::CloudSun)).child(heavy(title)))
+                .child(s(&a["value"]).to_string())
+                .when(a["forecast"] == true, |d| d.child(self.note("Open-Meteo"))),
             "todo" => {
                 let done = list(&a["done"]);
                 let items = list(&a["items"]);
@@ -1682,7 +1795,55 @@ impl Pico {
             self.note(if seen { "✓✓" } else { "✓" })
                 .text_color(self.accent())
         };
-        let content = if m["widget"].is_object() {
+        let content = if m["spoiler"].is_string() {
+            let mid = id.clone();
+            let hidden = !self.tools.revealed.contains(&id);
+            col().rounded_xl().bg(self.tint()).child(
+                tap(("spoiler", i), cx, move |p, _, _| {
+                    if !p.tools.revealed.remove(&mid) {
+                        p.tools.revealed.insert(mid.clone());
+                    }
+                })
+                .child(icon(I::EyeOff))
+                .child(if hidden {
+                    "点击查看剧透".to_string()
+                } else {
+                    s(&m["spoiler"]).to_string()
+                }),
+            )
+        } else if m["options"].is_array() {
+            let mut poll = col()
+                .gap_2()
+                .w(px(252.))
+                .p_3()
+                .rounded_xl()
+                .bg(self.colors.pale)
+                .child(heavy(s(&m["text"]).to_string()));
+            for (k, opt) in list(&m["options"]).iter().enumerate() {
+                let mid = id.clone();
+                let votes = m["votes"]
+                    .as_object()
+                    .map(|v| v.values().filter(|v| v.as_u64() == Some(k as u64)).count())
+                    .unwrap_or_default();
+                poll = poll.child(
+                    tap(("vote", i * 12 + k), cx, move |p, _, _| {
+                        p.call(
+                            "message",
+                            json!({"room":p.room,"mid":mid,"cmd":"vote","index":k}),
+                        )
+                    })
+                    .bg(if m["votes"][self.uid().to_string()] == k {
+                        self.tint()
+                    } else {
+                        self.paper()
+                    })
+                    .child(s(opt).to_string())
+                    .child(space())
+                    .child(votes.to_string()),
+                );
+            }
+            poll
+        } else if m["widget"].is_object() {
             self.card(m, i, cx)
         } else if f.is_object() {
             let key = s(&f["key"]).to_string();
@@ -1931,7 +2092,11 @@ impl Pico {
         let uid = self.uid();
         let mut badges = row();
         for (i, b) in list(&me["ownedBadges"]).iter().enumerate() {
-            let mut worn = list(&me["wornBadges"]).to_vec();
+            let mut worn = self
+                .tools
+                .badges
+                .clone()
+                .unwrap_or_else(|| list(&me["wornBadges"]).to_vec());
             let active = worn.contains(b);
             if active {
                 worn.retain(|v| v != b)
@@ -1940,9 +2105,20 @@ impl Pico {
             }
             badges = badges.child(
                 tap(("badge", i), cx, move |p, _, _| {
-                    p.call("wearBadges", json!({"badges":worn}))
+                    p.tools.badges = Some(worn.clone())
                 })
-                .when(active, |d| d.bg(self.tint()).text_color(self.accent()))
+                .flex_col()
+                .flex_1()
+                .bg(self.colors.pale)
+                .when(active, |d| {
+                    d.bg(self.tint())
+                        .text_color(self.accent())
+                        .border_1()
+                        .border_color(self.accent())
+                })
+                .when_some(self.badges.get(s(b)), |d, b| {
+                    d.child(img(b.clone()).size(px(42.)))
+                })
                 .child(match s(b) {
                     "picodev" => "PicoDev",
                     "tester" => "Tester",
@@ -1951,7 +2127,7 @@ impl Pico {
             );
         }
         let info=col().w(px(319.)).gap_3()
-           .child(row().gap_3().child(self.avatar(me,62.)).child(col().flex_1().child(self.name(me).text_lg()).child(self.note(format!("@{} · {uid}",s(&me["name"])))).child(self.note(s(&me["email"]).to_string()))))
+           .child(row().gap_3().child(tap("avatar-edit",cx,|p,_,c|p.pick_file("avatarUpload",c)).relative().p_0().child(self.avatar(me,62.)).child(row().absolute().bottom_0().right_0().p_1().bg(self.accent()).text_color(self.colors.on).rounded_full().child(icon(I::Camera).size(px(15.))))).child(col().flex_1().child(self.name(me).text_lg()).child(self.note(format!("@{} · {uid}",s(&me["name"])))).child(self.note(s(&me["email"]).to_string()))))
            .child(tap("show-qr",cx,|p,_,_|p.toggle("qr")).bg(self.tint()).text_color(self.accent()).rounded_xl().child(icon(I::QrCode)).child("主页 · 好友码").child(space()).child(icon(I::ChevronRight)))
            .when(self.panel=="qr",|d|d.child(col().items_center().gap_2()
               .when_some(self.qr.clone(),|d,pic|d.child(img(pic).size(px(177.)).rounded_lg()))
@@ -1975,17 +2151,38 @@ impl Pico {
                         .child(if me["invisible"] == true { "取消隐身" } else { "隐身" }),
                     ),
             )
-            .child(heavy("临时状态").text_sm()).child(
-                row()
-                    .w_full()
-                    .child(space().min_w_0().child(self.input(8)))
-                    .child(tap("mood", cx, |p, w, c| p.mood(w, c)).child(icon(I::Check))),
-            )
-            .child(self.note(s(&me["mood"]).to_string()));
+            .child(self.mood_form(cx))
+            .when(!list(&me["ownedBadges"]).is_empty(),|d|d.child(heavy("我的徽章")).child(badges)
+            .child(row().child(tap("clear-badges",cx,|p,_,_|p.tools.badges=Some(vec![])).child("全部摘下")).child(space()).child(tap("save-badges",cx,|p,_,_|p.call("wearBadges",json!({"badges":p.tools.badges.clone().unwrap_or_else(||list(&p.me()["wornBadges"]).to_vec())}))).bg(self.accent()).text_color(self.colors.on).child("保存佩戴"))))
+            .child(self.account_bottom(cx));
         let settings = col()
             .flex_1()
             .gap_3()
             .child(self.appearance(cx))
+            .child(
+                row()
+                    .child(self.page_button("快捷键", I::Keyboard, cx).flex_1())
+                    .child(
+                        self.button("打开安装目录", I::Folder, cx, |_, _, _| {
+                            if let Ok(path) = std::env::current_exe()
+                                && let Some(parent) = path.parent()
+                            {
+                                let _ = std::process::Command::new(if cfg!(windows) {
+                                    "explorer.exe"
+                                } else {
+                                    "open"
+                                })
+                                .arg(if cfg!(windows) {
+                                    parent
+                                } else {
+                                    parent.ancestors().nth(3).unwrap_or(parent)
+                                })
+                                .spawn();
+                            }
+                        })
+                        .flex_1(),
+                    ),
+            )
             .child(heavy("聊天与通知").text_color(self.accent()))
             .child(
                 col()
@@ -2016,10 +2213,7 @@ impl Pico {
                         .child(icon(I::ChevronRight)),
                     ),
             )
-            .when(!list(&me["ownedBadges"]).is_empty(), |d| {
-                d.child(heavy("我的徽章").text_color(self.accent()))
-                    .child(badges)
-            })
+            .child(self.extras(cx))
             .child(
                 tap("logout", cx, |p, _, _| p.call("logout", json!({})))
                     .text_color(rgb(0xcf4148))
@@ -2056,37 +2250,7 @@ impl Pico {
                     .child(self.note("搜索已加载消息 · 可上滑载入更早记录"))
             }
             "info" => {
-                let mut pref = row();
-                for (k, label) in [("pin", "置顶"), ("quiet", "免打扰"), ("typing", "打字机")]
-                {
-                    if k == "typing" && r["owner"].is_number() {
-                        continue;
-                    }
-                    let on = if k == "typing" {
-                        r["pref"][k] != false
-                    } else {
-                        r["pref"][k] == true
-                    };
-                    pref = pref.child(
-                        tap(k, cx, move |p, _, _| {
-                            p.call("pref", json!({"room":p.room,(k):!on}))
-                        })
-                        .when(on, |a| a.bg(self.tint()))
-                        .child(label),
-                    );
-                }
-                d = d.child(pref);
-                if r["owner"].is_number() {
-                    d = d.child(
-                        self.note(
-                            list(&r["members"])
-                                .iter()
-                                .map(|u| s(&self.person(n(u))["nick"]))
-                                .collect::<Vec<_>>()
-                                .join("  ·  "),
-                        ),
-                    )
-                } else {
+                if !r["owner"].is_number() {
                     let peer = self.peer(r);
                     let person = self.person(peer);
                     d = d.child(
@@ -2145,63 +2309,6 @@ impl Pico {
                         }),
                     ),
                 );
-            }
-            "plus" => {
-                d = d
-                    .child(
-                        row()
-                            .child(
-                                tap("file", cx, |p, _, c| {
-                                    p.upload(c);
-                                    p.panel.clear()
-                                })
-                                .child(icon(I::Paperclip))
-                                .child("文件"),
-                            )
-                            .child(
-                                tap("card", cx, |p, _, _| {
-                                    p.post(json!({"widget":{"kind":"contact","uid":p.uid()}}));
-                                    p.panel.clear()
-                                })
-                                .bg(self.tint()).text_color(self.accent()).rounded_xl().child(icon(I::Link))
-                                .child("我的名片"),
-                            ),
-                    )
-                    .child(self.input(13))
-                    .child(
-                        row()
-                            .child(
-                                tap("task", cx, |p, w, c| {
-                                    let text = val(&p.fields[13], c);
-                                    let items = text.split([',', '，']).map(str::trim).filter(|x| !x.is_empty()).collect::<Vec<_>>();
-                                    if items.is_empty() {
-                                        p.notice("请输入待办事项");
-                                        return;
-                                    }
-                                    p.post(json!({"widget":{"kind":"todo","items":items}}));
-                                    put(&p.fields[13], String::new(), w, c);
-                                    p.panel.clear()
-                                })
-                                .child(icon(I::ListChecks))
-                                .child("发送待办"),
-                            )
-                            .child(space().min_w_0().child(self.input(14)))
-                            .child(
-                                tap("timer", cx, |p, w, c| {
-                                    let text = val(&p.fields[13], c);
-                                    let min = val(&p.fields[14], c).parse::<i64>().unwrap_or_default();
-                                    if !(1..=5256000).contains(&min) || text.trim().is_empty() {
-                                        p.notice("填写标题和分钟数");
-                                        return;
-                                    }
-                                    p.post(json!({"widget":{"kind":"timer","title":text,"end":stamp()+min*60000}}));
-                                    put(&p.fields[13], String::new(), w, c);
-                                    p.panel.clear()
-                                })
-                                .child(icon(I::Timer))
-                                .child("倒计时"),
-                            ),
-                    );
             }
             _ => {}
         }
@@ -2328,6 +2435,9 @@ impl Pico {
             }
             return d.child(items);
         }
+        if self.tab == 2 && !matches!(self.panel.as_str(), "" | "qr") {
+            return self.account_page(cx);
+        }
         if self.tab == 2 {
             return d.items_center().child(
                 col()
@@ -2380,6 +2490,12 @@ impl Pico {
                                 .child("建群"),
                         ),
                 );
+        }
+        if !matches!(
+            self.panel.as_str(),
+            "" | "announcement" | "search" | "emoji"
+        ) {
+            return self.tool_sheet(cx);
         }
         let r = self.current();
         let peer = self.person(self.peer(r));
@@ -2454,6 +2570,28 @@ impl Pico {
             log = log.child(self.bubble(m, i, cx).flex_shrink_0())
         }
         let mut footer = col().gap_2().flex_shrink_0().px_4().pt_2().pb_4();
+        if self.tools.spoiler || self.tools.due > 0 || !self.tools.mentions.is_empty() {
+            let mut text = String::new();
+            if self.tools.spoiler {
+                text.push_str("剧透  ")
+            }
+            if self.tools.due > 0 {
+                text += &format!("定时 {}  ", clock(self.tools.due))
+            }
+            if !self.tools.mentions.is_empty() {
+                text += &format!("@ {} 人", self.tools.mentions.len())
+            }
+            footer = footer.child(
+                row().child(self.note(text)).child(
+                    tap("clear-options", cx, |p, _, _| {
+                        p.tools.spoiler = false;
+                        p.tools.due = 0;
+                        p.tools.mentions.clear()
+                    })
+                    .child(icon(I::X)),
+                ),
+            )
+        }
         if !self.typing.is_empty() {
             let mut live = row().w_full();
             for (uid, (draft, _)) in self.typing.iter().take(3) {
@@ -2567,7 +2705,17 @@ impl Pico {
                 ),
         );
         let notice = s(&r["announcement"]).to_string();
-        d.child(head)
+        d.relative()
+            .when_some(self.images.get(s(&r["wallpaper"])), |d, photo| {
+                d.child(
+                    img(photo.clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .child(head)
             .when(!notice.is_empty(), |d| {
                 d.child(
                     tap("notice", cx, |p, _, _| p.toggle("announcement"))

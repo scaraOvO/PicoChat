@@ -41,10 +41,15 @@ impl std::ops::Deref for Network {
         &self.jobs
     }
 }
-pub fn start() -> (Network, Receiver<Event>) {
+pub fn start() -> (
+    Network,
+    Receiver<Event>,
+    std::sync::mpsc::Sender<crate::audio::Action>,
+) {
     let (drafts, typing) = tokio::sync::watch::channel(V::Null);
     let (tx, rx) = async_channel::unbounded();
     let (out, events) = async_channel::unbounded();
+    let audio = crate::audio::start(out.clone());
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -53,7 +58,7 @@ pub fn start() -> (Network, Receiver<Event>) {
             .unwrap()
             .block_on(run(rx, out, typing))
     });
-    (Network { jobs: tx, drafts }, events)
+    (Network { jobs: tx, drafts }, events, audio)
 }
 async fn socket(
     base: String,
@@ -146,12 +151,44 @@ async fn run(rx: Receiver<Job>, out: Sender<Event>, typing: tokio::sync::watch::
         if !login && token.is_empty() {
             continue;
         }
+        if op == "geocode" {
+            let out = out.clone();
+            let client = client.clone();
+            tokio::spawn(async move {
+                let result = async {
+                    client
+                        .get("https://geocoding-api.open-meteo.com/v1/search")
+                        .query(&[
+                            ("name", b["name"].as_str().unwrap_or("")),
+                            ("language", "zh"),
+                            ("count", "8"),
+                        ])
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .json::<V>()
+                        .await
+                }
+                .await;
+                let _ = out.try_send(match result {
+                    Ok(v) => Event::Data(op, b, v),
+                    Err(_) => Event::Fail(op, b, "地点查询失败，可直接输入经纬度".into()),
+                });
+            });
+            continue;
+        }
         let result = async {
             let mut body = b.clone();
 
             let mut api = op;
 
-            if op == "upload" {
+            if op=="import" {
+                let path=PathBuf::from(b["path"].as_str().unwrap_or_default());
+                if !path.metadata().is_ok_and(|m|m.len()<=12*1024*1024){return Err("导入文件上限 12 MiB".to_string())}
+                body=serde_json::from_slice(&std::fs::read(path).map_err(|_|"读取失败")?).map_err(|_|"备份格式错误")?;
+            }
+            if matches!(op,"upload"|"avatarUpload"|"musicUpload"|"wallUpload"|"groupAvatar") {
+                api="upload";
                 let path = PathBuf::from(b["path"].as_str().unwrap_or_default());
 
                 if !path.metadata().is_ok_and(|m| m.is_file() && m.len() <= 8388608) {
@@ -159,9 +196,18 @@ async fn run(rx: Receiver<Job>, out: Sender<Event>, typing: tokio::sync::watch::
                 }
                 let bytes = std::fs::read(&path).map_err(|_| "无法读取文件")?;
 
+                if op=="avatarUpload" {
+                    if bytes.len()>2097152{return Err("头像上限 2 MiB".into())}
+                    api="profile";
+                    body=b["profile"].clone();
+                    body["avatar"]=json!(STANDARD.encode(bytes));
+                }else{
                 body = json!({"name":path.file_name().unwrap_or_default().to_string_lossy(),"data":STANDARD.encode(bytes)});
             }
-            if op == "save" {
+            }
+            if op=="voiceUpload"{api="upload";body=b["body"].clone()}
+            if op=="export"{body=json!({})}
+            if matches!(op,"save"|"play") {
                 api = "download";
                 body = json!({"room":b["room"],"key":b["key"]})
             }
@@ -208,6 +254,20 @@ async fn run(rx: Receiver<Job>, out: Sender<Event>, typing: tokio::sync::watch::
                 live = Some(connect(token.clone()));
                 let _ = out.try_send(Event::Data("resume", V::Null, V::Null));
             }
+            Ok(v) if op == "export" => {
+                let ok = serde_json::to_vec(&v).is_ok_and(|data| {
+                    std::fs::write(b["path"].as_str().unwrap_or_default(), data).is_ok()
+                });
+                let _ = out.try_send(Event::Data(
+                    "notice",
+                    V::Null,
+                    json!(if ok {
+                        "聊天记录已导出"
+                    } else {
+                        "导出失败"
+                    }),
+                ));
+            }
             Ok(v) if matches!(op, "download" | "save") => {
                 if let Ok(bytes) = STANDARD.decode(v["data"].as_str().unwrap_or_default()) {
                     if op == "save" {
@@ -228,10 +288,22 @@ async fn run(rx: Receiver<Job>, out: Sender<Event>, typing: tokio::sync::watch::
                 }
             }
             Ok(v) => {
-                let _ = out.try_send(Event::Data(op, b, v));
+                let _ = out.try_send(Event::Data(
+                    op,
+                    if op == "password" { V::Null } else { b },
+                    v,
+                ));
             }
             Err(err) => {
-                let _ = out.try_send(Event::Fail(op, if login { V::Null } else { b }, err));
+                let _ = out.try_send(Event::Fail(
+                    op,
+                    if login || op == "password" {
+                        V::Null
+                    } else {
+                        b
+                    },
+                    err,
+                ));
             }
         }
     }

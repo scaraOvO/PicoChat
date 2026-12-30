@@ -14,6 +14,7 @@ pub const TONES: [(&str, u32, u32); 6] = [
 pub struct Preferences {
     pub tone: usize,
     pub dense: bool,
+    pub notifications: bool,
     pub mode: usize,
 }
 impl Preferences {
@@ -38,6 +39,7 @@ impl Preferences {
             tone: v["tone"].as_u64().unwrap_or_default().min(5) as usize,
             mode: v["mode"].as_u64().unwrap_or_default().min(2) as usize,
             dense: v["dense"] == true,
+            notifications: v["notifications"] == true,
         }
     }
     pub fn save(&self) {
@@ -45,7 +47,7 @@ impl Preferences {
             let _ = std::fs::create_dir_all(path.parent().unwrap());
             let _ = std::fs::write(
                 path,
-                serde_json::json!({"tone":self.tone,"mode":self.mode,"dense":self.dense})
+                serde_json::json!({"tone":self.tone,"mode":self.mode,"dense":self.dense,"notifications":self.notifications})
                     .to_string(),
             );
         }

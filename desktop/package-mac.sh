@@ -16,6 +16,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <key>CFBundleVersion</key><string>11</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>PicoChat</string>
+<key>NSMicrophoneUsageDescription</key><string>录制要发送的语音消息</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

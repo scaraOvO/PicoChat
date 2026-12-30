@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use gpui::{prelude::*, *};
 use gpui_component::Root;
+mod audio;
 mod design;
 mod net;
 mod ui;
